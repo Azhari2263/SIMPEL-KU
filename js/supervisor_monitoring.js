@@ -4,14 +4,12 @@
  * ========================================================================
  */
 
+let adminMonitoringRenderLimit = 150;
+
 async function loadIntegratedMonitoringData(forceRefresh = false) {
-      const unit = document.getElementById('adminFilterUnit')?.value || 'SEMUA';
-      const pegawai = document.getElementById('adminFilterPegawai')?.value || 'SEMUA';
-      const ruangan = document.getElementById('adminFilterRuangan')?.value || 'SEMUA';
-      const status = document.getElementById('adminFilterStatus')?.value || 'SEMUA';
       const bulan = document.getElementById('globalMonthSelect').value;
       const tahun = document.getElementById('globalYearSelect').value;
-      const cacheKey = `${bulan}_${tahun}_${unit}_${pegawai}_${ruangan}_${status}`;
+      const cacheKey = `${bulan}_${tahun}`;
 
       if (!forceRefresh && window._managerDataCache.monitoring[cacheKey]) {
         cachedIntegratedMonitoringData = window._managerDataCache.monitoring[cacheKey];
@@ -27,10 +25,10 @@ async function loadIntegratedMonitoringData(forceRefresh = false) {
           token: sessionToken,
           bulan,
           tahun,
-          filterUnit: unit,
-          filterPegawai: pegawai,
-          filterRuangan: ruangan,
-          filterStatus: status
+          filterUnit: 'SEMUA',
+          filterPegawai: 'SEMUA',
+          filterRuangan: 'SEMUA',
+          filterStatus: 'SEMUA'
         });
         showLoader(false);
         if (res && res.success) {
@@ -145,11 +143,26 @@ function onAdminFilterPegawaiChange() {
 }
 
 function filterAdminMonitoringRealtime() {
+  adminMonitoringRenderLimit = 150;
+  renderIntegratedMonitoringUI();
+}
+
+const debouncedFilterAdminMonitoring = (typeof debounce === 'function')
+  ? debounce(() => filterAdminMonitoringRealtime(), 180)
+  : filterAdminMonitoringRealtime;
+
+function showMoreAdminMonitoringRows(showAll = false) {
+  if (showAll && window._currentFilteredSupervisorItems) {
+    adminMonitoringRenderLimit = window._currentFilteredSupervisorItems.length;
+  } else {
+    adminMonitoringRenderLimit += 150;
+  }
   renderIntegratedMonitoringUI();
 }
 
 function changeAdminMonitoringPeriod(p) {
       adminMonitoringCurrentPeriod = p;
+      adminMonitoringRenderLimit = 150;
       renderAdminPeriodSubNav();
       renderIntegratedMonitoringUI();
     }
@@ -233,6 +246,10 @@ function renderIntegratedMonitoringUI() {
         // Status Filter
         if (stFilter === 'SELESAI' && !it.isDone) return false;
         if (stFilter === 'BELUM' && it.isDone) return false;
+        if ((stFilter === 'VALID' || stFilter === 'TERVALIDASI') && it.statusPengawas !== true) return false;
+        if ((stFilter === 'BELUM_VALID' || stFilter === 'BELUM_TERVALIDASI') && it.statusPengawas === true) return false;
+        if (stFilter === 'ADA_BUKTI' && it.adaBukti !== true) return false;
+        if (stFilter === 'TANPA_BUKTI' && it.adaBukti === true) return false;
         // Period Filter
         if (adminMonitoringCurrentPeriod === 'harian' && it.dayNum !== adminMonitoringCurrentDay) return false;
         if (adminMonitoringCurrentPeriod === 'mingguan' && it.weekNum !== adminMonitoringCurrentWeek) return false;
@@ -264,7 +281,10 @@ function renderIntegratedMonitoringUI() {
         return;
       }
 
-      tbody.innerHTML = filtered.map((it, idx) => {
+      const visibleItems = filtered.slice(0, adminMonitoringRenderLimit);
+      const remainingCount = filtered.length - visibleItems.length;
+
+      let rowsHtml = visibleItems.map((it, idx) => {
         const isDone = it.isDone;
         const isPengawasValid = (it.statusPengawas === true);
         const hasEvidence = (it.adaBukti === true);
@@ -351,6 +371,26 @@ function renderIntegratedMonitoringUI() {
           </tr>
         `;
       }).join('');
+
+      if (remainingCount > 0) {
+        rowsHtml += `
+          <tr class="bg-slate-50/90 border-t border-slate-200">
+            <td colspan="9" class="py-3.5 px-4 text-center">
+              <div class="flex flex-wrap items-center justify-center gap-2.5 text-xs">
+                <span class="text-slate-500 font-medium">Menampilkan <strong>${visibleItems.length}</strong> dari <strong>${filtered.length}</strong> item checklist</span>
+                <button type="button" onclick="showMoreAdminMonitoringRows(false)" class="px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold shadow-xs transition cursor-pointer">
+                  <i class="fa-solid fa-angles-down mr-1"></i>Tampilkan +${Math.min(150, remainingCount)} Item Berikutnya
+                </button>
+                <button type="button" onclick="showMoreAdminMonitoringRows(true)" class="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold transition cursor-pointer">
+                  Tampilkan Semua (${filtered.length})
+                </button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }
+
+      tbody.innerHTML = rowsHtml;
     }
 
     /**
@@ -394,6 +434,10 @@ function renderIntegratedMonitoringUI() {
           showToast(res.message || (newStatus ? 'Tugas pegawai berhasil dicentang selesai oleh Pengawas!' : 'Centang tugas dibatalkan.'), 'success');
           if (res.data && res.data.taskKey) {
             it.taskKey = res.data.taskKey;
+          }
+          if (window._managerDataCache) {
+            window._managerDataCache.dashboard = {};
+            window._managerDataCache.rekap = {};
           }
           renderIntegratedMonitoringUI();
         } else {
@@ -458,6 +502,10 @@ function renderIntegratedMonitoringUI() {
             it.statusPengawas = res.data.statusPengawas;
             it.namaPengawas = res.data.namaPengawas;
             it.waktuValidasi = res.data.waktuValidasiPengawas;
+          }
+          if (window._managerDataCache) {
+            window._managerDataCache.dashboard = {};
+            window._managerDataCache.rekap = {};
           }
           renderIntegratedMonitoringUI();
         } else {
@@ -754,7 +802,11 @@ function renderIntegratedMonitoringUI() {
           if (fileId) seenFiles[fileId] = true;
 
           const tglKey = Number(p.tanggal) || 0;
-          const groupKey = (tglKey > 0) ? String(tglKey) : (fileId ? ('file_' + fileId) : ('idx_' + Math.random()));
+          const pegKey = String(p.namaPegawai || p.username || '').toLowerCase().trim();
+          const ruangKey = String(p.ruangan || '').toLowerCase().trim();
+          const groupKey = (tglKey > 0)
+            ? `${tglKey}_${pegKey}_${ruangKey}`
+            : (fileId ? ('file_' + fileId) : ('idx_' + Math.random()));
 
           if (!byDate[groupKey]) {
             byDate[groupKey] = p;

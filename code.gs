@@ -334,6 +334,7 @@ var _cachedParsedMonitoring = {};
 var _cachedJadwalRawValues = null;
 var _cachedJadwalDispValues = null;
 var _cachedJadwalGrid = {};
+var _cachedBuktiDukungMap = {};
 
 function resetMemoryCache() {
   _cachedSheetsList = null;
@@ -343,6 +344,7 @@ function resetMemoryCache() {
   _cachedJadwalRawValues = null;
   _cachedJadwalDispValues = null;
   _cachedJadwalGrid = {};
+  _cachedBuktiDukungMap = {};
 }
 
 function getCachedSheets(ss) {
@@ -387,7 +389,15 @@ function clearScriptCacheKeys(keys) {
   try {
     var c = CacheService.getScriptCache();
     if (keys && keys.length) {
-      c.removeAll(keys);
+      var validKeys = [];
+      for (var i = 0; i < keys.length; i++) {
+        if (keys[i] && typeof keys[i] === 'string') {
+          validKeys.push(keys[i]);
+        }
+      }
+      if (validKeys.length > 0) {
+        c.removeAll(validKeys);
+      }
     }
   } catch (e) { /* ignore */ }
 }
@@ -846,7 +856,7 @@ function changeCredentials(token, oldPassword, newUsername, newPassword) {
     }
 
     // Temukan baris header dan indeks kolom secara dinamis
-    let colUser = 0, colNama = 1, colSheet = 2, colPass = 3;
+    let colUser = 0, colNama = 1, colSheet = 2, colPass = 3, colRole = -1, colUnit = -1, colNip = -1, colLastChange = -1;
     let headerRowIdx = 0;
 
     for (let r = 0; r < Math.min(5, rawValues.length); r++) {
@@ -857,6 +867,10 @@ function changeCredentials(token, oldPassword, newUsername, newPassword) {
         else if (h.includes('user')) colUser = c;
         else if (h.includes('nama') || h.includes('pegawai')) colNama = c;
         else if (h.includes('password') || h.includes('pass') || h.includes('sandi')) colPass = c;
+        else if (h.includes('role') || h.includes('jabatan')) colRole = c;
+        else if (h.includes('unit') || h.includes('kategori')) colUnit = c;
+        else if (h.includes('nip') || h.includes('id')) colNip = c;
+        else if (h.includes('terakhir') || h.includes('kredensial') || h.includes('ganti')) colLastChange = c;
       }
       if (cleanStr(row[colUser]).toLowerCase().includes('user') || cleanStr(row[colPass]).toLowerCase().includes('pass')) {
         headerRowIdx = r;
@@ -864,10 +878,18 @@ function changeCredentials(token, oldPassword, newUsername, newPassword) {
       }
     }
 
-    // Pastikan header kolom log timestamp ada jika belum ada
-    if (rawValues[headerRowIdx].length < 5 || !rawValues[headerRowIdx][4]) {
-      userSheet.getRange(headerRowIdx + 1, 5).setValue("Terakhir Ganti Kredensial");
-      userSheet.getRange(headerRowIdx + 1, 5)
+    if (colLastChange === -1) {
+      if (colRole === -1 && colUnit === -1 && colNip === -1 && rawValues[headerRowIdx].length <= 5) {
+        colLastChange = 4;
+      } else {
+        colLastChange = Math.max(7, rawValues[headerRowIdx].length);
+      }
+    }
+
+    // Pastikan header kolom log timestamp ada jika belum ada (tanpa menimpa kolom Role/Unit/NIP)
+    if (rawValues[headerRowIdx].length <= colLastChange || !rawValues[headerRowIdx][colLastChange]) {
+      userSheet.getRange(headerRowIdx + 1, colLastChange + 1).setValue("Terakhir Ganti Kredensial");
+      userSheet.getRange(headerRowIdx + 1, colLastChange + 1)
         .setBackground("#1e40af")
         .setFontColor("#ffffff")
         .setFontWeight("bold");
@@ -938,20 +960,33 @@ function changeCredentials(token, oldPassword, newUsername, newPassword) {
     const nowTimestamp = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
 
     // TULIS PERUBAHAN LANGSUNG KE SHEET USERS
-    userSheet.getRange(userRowIndex, colUser + 1).setValue(String(targetUsername));
-    userSheet.getRange(userRowIndex, colPass + 1).setValue(String(targetPassword));
-    userSheet.getRange(userRowIndex, 5).setValue(nowTimestamp);
+    const lock = LockService.getScriptLock();
+    lock.tryLock(10000);
+    try {
+      userSheet.getRange(userRowIndex, colUser + 1).setValue(String(targetUsername));
+      userSheet.getRange(userRowIndex, colPass + 1).setValue(String(targetPassword));
+      userSheet.getRange(userRowIndex, colLastChange + 1).setValue(nowTimestamp);
 
-    // FLUSH LANGSUNG KE SPREADSHEET AGAR TERSIMPAN PERMANEN
-    SpreadsheetApp.flush();
+      // FLUSH LANGSUNG KE SPREADSHEET AGAR TERSIMPAN PERMANEN
+      SpreadsheetApp.flush();
+    } finally {
+      try { lock.releaseLock(); } catch (eLock) {}
+    }
 
-    // Perbarui sesi aktif di Cache
+    _cachedUserList = null;
+    resetMemoryCache();
+    clearScriptCacheKeys(["cache_all_users_list"]);
+
+    // Perbarui sesi aktif di Cache dengan mempertahankan role, unit, dan nip
     const cache = CacheService.getScriptCache();
     const updatedPayload = {
       username: targetUsername,
       namaPegawai: session.namaPegawai,
       namaSheet: session.namaSheet,
       jenis: session.jenis,
+      role: session.role,
+      unit: session.unit,
+      nip: session.nip || '',
       loginTime: session.loginTime || new Date().toISOString()
     };
     const sessDuration = (typeof SESSION_DURATION_SEC !== 'undefined' && SESSION_DURATION_SEC) ? SESSION_DURATION_SEC : 21600;
@@ -963,7 +998,10 @@ function changeCredentials(token, oldPassword, newUsername, newPassword) {
       user: {
         username: targetUsername,
         namaPegawai: session.namaPegawai,
-        jenis: session.jenis
+        jenis: session.jenis,
+        role: session.role,
+        unit: session.unit,
+        nip: session.nip || ''
       }
     };
 
@@ -995,6 +1033,12 @@ function logout(token) {
 function getAllUsersList(ss) {
   if (_cachedUserList && _cachedUserList.length > 0) {
     return _cachedUserList;
+  }
+
+  const cachedUsers = getScriptCacheData("cache_all_users_list");
+  if (cachedUsers && Array.isArray(cachedUsers) && cachedUsers.length > 0) {
+    _cachedUserList = cachedUsers;
+    return cachedUsers;
   }
 
   if (!ss) ss = getDb();
@@ -1043,12 +1087,24 @@ function getAllUsersList(ss) {
       nip: colNip !== -1 ? cleanStr(row[colNip]) : ''
     };
 
-    const targetSheet = findEmployeeSheet(ss, uObj.namaSheet, uObj.namaPegawai, uObj.username);
-    uObj.jenis = getSheetJenis(targetSheet, uObj, ss);
-    uObj.unit = determineUnit(uObj.jenis, uObj.role, uObj.unit);
+    const rLower = (uObj.role || '').toLowerCase();
+    const uLower = (uObj.username || '').toLowerCase();
+    const isMgmt = rLower.includes('admin') || rLower.includes('supervisor') || rLower.includes('kabag') ||
+                   rLower.includes('humas') || rLower.includes('korlap') || rLower.includes('koordinator') ||
+                   uLower === 'admin' || uLower === 'supervisor';
+
+    if (isMgmt) {
+      uObj.jenis = 'MANAJEMEN';
+      uObj.unit = determineUnit(uObj.jenis, uObj.role, uObj.unit);
+    } else {
+      const targetSheet = (uObj.namaSheet && uObj.namaSheet.toLowerCase() !== 'users')
+        ? findEmployeeSheet(ss, uObj.namaSheet, uObj.namaPegawai, uObj.username)
+        : null;
+      uObj.jenis = getSheetJenis(targetSheet, uObj, ss);
+      uObj.unit = determineUnit(uObj.jenis, uObj.role, uObj.unit);
+    }
 
     if (!uObj.role) {
-      const uLower = uObj.username.toLowerCase();
       if (uLower.includes('admin')) uObj.role = 'Admin';
       else if (uLower.includes('supervisor') || uLower.includes('kabag')) uObj.role = 'Supervisor';
       else if (uLower.includes('humas')) uObj.role = 'Tim Umum dan Humas';
@@ -1062,6 +1118,7 @@ function getAllUsersList(ss) {
   }
 
   _cachedUserList = list;
+  putScriptCacheData("cache_all_users_list", list, 120);
   return list;
 }
 
@@ -1251,7 +1308,7 @@ function resolveUnitKerja(payloadUnit, empName, username, session) {
 /**
  * Mendapatkan atau membuat folder anak di Google Drive (Mencegah duplikasi folder)
  */
-function getOrCreateChildFolder(parentFolder, folderName) {
+function getOrCreateChildFolder(parentFolder, folderName, shareAnyoneWithLink) {
   var nameClean = String(folderName || '').trim();
   if (!nameClean) nameClean = 'Lainnya';
 
@@ -1260,7 +1317,24 @@ function getOrCreateChildFolder(parentFolder, folderName) {
     if (folders.hasNext()) {
       return folders.next();
     }
-    return parentFolder.createFolder(nameClean);
+
+    var lock = LockService.getScriptLock();
+    lock.tryLock(10000);
+    try {
+      var recheck = parentFolder.getFoldersByName(nameClean);
+      if (recheck.hasNext()) {
+        return recheck.next();
+      }
+      var created = parentFolder.createFolder(nameClean);
+      if (shareAnyoneWithLink) {
+        try {
+          created.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+        } catch (eShare) { /* abaikan batasan domain */ }
+      }
+      return created;
+    } finally {
+      try { lock.releaseLock(); } catch (eLock) {}
+    }
   } catch (err) {
     try {
       var checkFolders = parentFolder.getFoldersByName(nameClean);
@@ -1358,6 +1432,14 @@ function getBuktiDukungMap(ss, bulan, tahun) {
   if (!ss) ss = getDb();
   if (!ss) return { map: {}, fallbackMap: {} };
 
+  var selMonth = bulan ? Number(bulan) : null;
+  var selYear = tahun ? Number(tahun) : null;
+  var memKey = (selMonth || 'ALL') + '_' + (selYear || 'ALL');
+
+  if (typeof _cachedBuktiDukungMap !== 'undefined' && _cachedBuktiDukungMap && _cachedBuktiDukungMap[memKey]) {
+    return _cachedBuktiDukungMap[memKey];
+  }
+
   var sheetName = (typeof SHEET_NAMES !== 'undefined' && SHEET_NAMES.BUKTI_DUKUNG) ? SHEET_NAMES.BUKTI_DUKUNG : 'ValidasiDanBuktiDukung';
   var sh = findSheet(ss, sheetName);
   if (!sh) return { map: {}, fallbackMap: {} };
@@ -1367,8 +1449,6 @@ function getBuktiDukungMap(ss, bulan, tahun) {
 
   var map = {};
   var fallbackMap = {};
-  var selMonth = bulan ? Number(bulan) : null;
-  var selYear = tahun ? Number(tahun) : null;
 
   for (var r = 1; r < values.length; r++) {
     var row = values[r];
@@ -1422,7 +1502,11 @@ function getBuktiDukungMap(ss, bulan, tahun) {
     }
   }
 
-  return { map: map, fallbackMap: fallbackMap };
+  var result = { map: map, fallbackMap: fallbackMap };
+  if (typeof _cachedBuktiDukungMap !== 'undefined' && _cachedBuktiDukungMap) {
+    _cachedBuktiDukungMap[memKey] = result;
+  }
+  return result;
 }
 
 /**
@@ -1520,7 +1604,7 @@ function uploadBuktiDukungFoto(token, payload) {
     var fileId = driveFile.getId();
     var fileUrl = driveFile.getUrl();
 
-    // 5. Simpan / Perbarui Record di Sheet ValidasiDanBuktiDukung
+    // 5. Simpan / Perbarui Record di Sheet ValidasiDanBuktiDukung (dengan proteksi LockService)
     var sh = setupBuktiDukungSheet(ss);
     var taskKey = generateTaskKey(targetTahun, targetBulan, targetTanggal, username || empName, ruangan, namaTugas);
 
@@ -1529,54 +1613,94 @@ function uploadBuktiDukungFoto(token, payload) {
     var lokasiStr = cleanStr(payload.lokasi || '-');
     var catatanStr = cleanStr(payload.catatan || '-');
 
-    var values = sh.getDataRange().getValues();
-    var existingRowIdx = -1;
+    var lock = LockService.getScriptLock();
+    lock.tryLock(15000);
+    try {
+      var values = sh.getDataRange().getValues();
+      var existingRowIdx = -1;
 
-    for (var r = 1; r < values.length; r++) {
-      if (String(values[r][0] || '').trim() === taskKey) {
-        existingRowIdx = r + 1;
-        break;
+      for (var r = 1; r < values.length; r++) {
+        if (String(values[r][0] || '').trim() === taskKey) {
+          existingRowIdx = r + 1;
+          break;
+        }
       }
+
+      if (existingRowIdx === -1 && (empName || username) && namaTugas) {
+        var targetUserAlpha = getAlphaOnly(username);
+        var targetNamaAlpha = getAlphaOnly(empName);
+        var targetTugasAlpha = getAlphaOnly(namaTugas);
+        var targetRuangAlpha = getAlphaOnly(ruangan);
+
+        for (var r2 = 1; r2 < values.length; r2++) {
+          var row = values[r2];
+          var rYear = Number(row[2] || 0);
+          var rMonth = Number(row[3] || 0);
+          var rDay = Number(row[5] || 0);
+          var rUserAlpha = getAlphaOnly(String(row[9] || ''));
+          var rNamaAlpha = getAlphaOnly(String(row[8] || ''));
+          var rRuangAlpha = getAlphaOnly(String(row[10] || ''));
+          var rTugasAlpha = getAlphaOnly(String(row[11] || ''));
+
+          var isUserMatch = (
+            (targetUserAlpha && (rUserAlpha === targetUserAlpha || rNamaAlpha === targetUserAlpha || isUserAliasMatch(rUserAlpha, targetUserAlpha))) ||
+            (targetNamaAlpha && (rUserAlpha === targetNamaAlpha || rNamaAlpha === targetNamaAlpha || isUserAliasMatch(rNamaAlpha, targetNamaAlpha)))
+          );
+          var isRuangMatch = (!targetRuangAlpha || !rRuangAlpha || rRuangAlpha === targetRuangAlpha);
+
+          if (rDay === targetTanggal && (!rMonth || rMonth === targetBulan) && (!rYear || rYear === targetTahun) && isUserMatch && isRuangMatch && rTugasAlpha === targetTugasAlpha) {
+            existingRowIdx = r2 + 1;
+            break;
+          }
+        }
+      }
+
+      var recordRow = [
+        taskKey,
+        now,
+        targetTahun,
+        targetBulan,
+        namaBulanStr,
+        targetTanggal,
+        waktuStr,
+        unitKerja,
+        empName,
+        username,
+        ruangan,
+        namaTugas,
+        true, // StatusPetugas = TRUE karena ada bukti pelaksanaan
+        existingRowIdx > 0 ? values[existingRowIdx - 1][13] : false, // StatusPengawas tetap
+        existingRowIdx > 0 ? values[existingRowIdx - 1][14] : '',    // NamaPengawas tetap
+        existingRowIdx > 0 ? values[existingRowIdx - 1][15] : '',    // WaktuValidasiPengawas tetap
+        true, // AdaBuktiDukung = TRUE
+        fileId,
+        fileUrl,
+        fileName,
+        koordinatStr,
+        lokasiStr,
+        catatanStr
+      ];
+
+      if (existingRowIdx > 0) {
+        sh.getRange(existingRowIdx, 1, 1, recordRow.length).setValues([recordRow]);
+      } else {
+        sh.appendRow(recordRow);
+      }
+
+      SpreadsheetApp.flush();
+    } finally {
+      try { lock.releaseLock(); } catch (eLock) {}
     }
 
-    var recordRow = [
-      taskKey,
-      now,
-      targetTahun,
-      targetBulan,
-      namaBulanStr,
-      targetTanggal,
-      waktuStr,
-      unitKerja,
-      empName,
-      username,
-      ruangan,
-      namaTugas,
-      true, // StatusPetugas = TRUE karena ada bukti pelaksanaan
-      existingRowIdx > 0 ? values[existingRowIdx - 1][13] : false, // StatusPengawas tetap
-      existingRowIdx > 0 ? values[existingRowIdx - 1][14] : '',    // NamaPengawas tetap
-      existingRowIdx > 0 ? values[existingRowIdx - 1][15] : '',    // WaktuValidasiPengawas tetap
-      true, // AdaBuktiDukung = TRUE
-      fileId,
-      fileUrl,
-      fileName,
-      koordinatStr,
-      lokasiStr,
-      catatanStr
-    ];
-
-    if (existingRowIdx > 0) {
-      sh.getRange(existingRowIdx, 1, 1, recordRow.length).setValues([recordRow]);
-    } else {
-      sh.appendRow(recordRow);
-    }
-
-    SpreadsheetApp.flush();
+    var empSheetForCache = findEmployeeSheet(ss, payload.targetSheetName, empName, username);
 
     // Invalidate script caches
     clearScriptCacheKeys([
       "cache_spv_dash_" + targetBulan + "_" + targetTahun,
-      "cache_rekap_terpadu_" + targetBulan + "_" + targetTahun
+      "cache_rekap_terpadu_" + targetBulan + "_" + targetTahun,
+      empSheetForCache ? ("cache_m_" + empSheetForCache.getName() + "_" + targetBulan + "_" + targetTahun) : null,
+      "cache_gen_prep_" + getAlphaOnly(username || empName) + "_" + targetBulan + "_" + targetTahun,
+      "cache_gen_prep_" + getAlphaOnly(empName) + "_" + targetBulan + "_" + targetTahun
     ]);
     resetMemoryCache();
 
@@ -1662,45 +1786,6 @@ function updateSupervisorChecklist(token, payload) {
     var taskKey = payload.taskKey || generateTaskKey(targetTahun, targetBulan, targetTanggal, username || empName, ruangan, namaTugas);
 
     var sh = setupBuktiDukungSheet(ss);
-    var values = sh.getDataRange().getValues();
-    var existingRowIdx = -1;
-
-    for (var r = 1; r < values.length; r++) {
-      if (String(values[r][0] || '').trim() === taskKey) {
-        existingRowIdx = r + 1;
-        break;
-      }
-    }
-
-    // Jika belum ada row taskKey exact, cari fallback (tanggal + nama + tugas)
-    if (existingRowIdx === -1 && (empName || username) && namaTugas) {
-      var targetUserAlpha = getAlphaOnly(username);
-      var targetNamaAlpha = getAlphaOnly(empName);
-      var targetTugasAlpha = getAlphaOnly(namaTugas);
-
-      for (var r = 1; r < values.length; r++) {
-        var row = values[r];
-        var rYear = Number(row[2] || 0);
-        var rMonth = Number(row[3] || 0);
-        var rDay = Number(row[5] || 0);
-        var rUserVal = String(row[9] || '').trim();
-        var rNamaVal = String(row[8] || '').trim();
-        var rUserAlpha = getAlphaOnly(rUserVal);
-        var rNamaAlpha = getAlphaOnly(rNamaVal);
-        var rTugas = getAlphaOnly(String(row[11] || ''));
-
-        var isUserMatch = (
-          (targetUserAlpha && (rUserAlpha === targetUserAlpha || rNamaAlpha === targetUserAlpha || isUserAliasMatch(rUserAlpha, targetUserAlpha))) ||
-          (targetNamaAlpha && (rUserAlpha === targetNamaAlpha || rNamaAlpha === targetNamaAlpha || isUserAliasMatch(rNamaAlpha, targetNamaAlpha)))
-        );
-
-        if (rDay === targetTanggal && (!rMonth || rMonth === targetBulan) && (!rYear || rYear === targetTahun) && isUserMatch && rTugas === targetTugasAlpha) {
-          existingRowIdx = r + 1;
-          break;
-        }
-      }
-    }
-
     var supervisorName = session.namaPegawai || session.username || 'Pengawas';
     var waktuValidasiStr = Utilities.formatDate(now, "GMT+7", "dd/MM/yyyy HH:mm:ss") + " WIB";
 
@@ -1711,69 +1796,117 @@ function updateSupervisorChecklist(token, payload) {
     var namaBulanStr = monthNames[targetBulan] || ('Bulan_' + targetBulan);
 
     var willCheckStaff = (newStatus && (payload.alsoCheckStaff === true || payload.statusPetugas === true));
+    var empSheet = findEmployeeSheet(ss, payload.targetSheetName, empName, username);
 
-    if (existingRowIdx > 0) {
-      // Perbarui kolom status pengawas, nama pengawas, waktu validasi, dan timestamp
-      sh.getRange(existingRowIdx, 2).setValue(now); // Timestamp
-      sh.getRange(existingRowIdx, 14).setValue(newStatus); // StatusPengawas
-      sh.getRange(existingRowIdx, 15).setValue(newStatus ? supervisorName : ''); // NamaPengawas
-      sh.getRange(existingRowIdx, 16).setValue(newStatus ? waktuValidasiStr : ''); // WaktuValidasiPengawas
-      if (willCheckStaff) {
-        sh.getRange(existingRowIdx, 13).setValue(true); // StatusPetugas = TRUE
-      }
-      if (payload.catatan) {
-        sh.getRange(existingRowIdx, 23).setValue(payload.catatan);
-      }
-    } else {
-      // Buat row baru
-      var newRow = [
-        taskKey,
-        now,
-        targetTahun,
-        targetBulan,
-        namaBulanStr,
-        targetTanggal,
-        Utilities.formatDate(now, "GMT+7", "HH:mm:ss") + " WIB",
-        unitKerja,
-        empName,
-        username,
-        ruangan,
-        namaTugas,
-        (willCheckStaff ? true : (payload.statusPetugas !== undefined ? Boolean(payload.statusPetugas) : false)), // StatusPetugas
-        newStatus, // StatusPengawas
-        newStatus ? supervisorName : '',
-        newStatus ? waktuValidasiStr : '',
-        false, // AdaBuktiDukung
-        '',    // FileIdDrive
-        '',    // FileUrlDrive
-        '',    // FileName
-        '',    // Koordinat
-        '',    // Lokasi
-        payload.catatan || '-'
-      ];
-      sh.appendRow(newRow);
-    }
+    var lock = LockService.getScriptLock();
+    lock.tryLock(15000);
+    try {
+      var values = sh.getDataRange().getValues();
+      var existingRowIdx = -1;
 
-    // Jika willCheckStaff, perbarui juga sheet personal pegawai jika ada
-    if (willCheckStaff) {
-      try {
-        var empSheet = findEmployeeSheet(ss, payload.targetSheetName, empName, username);
-        if (empSheet) {
+      for (var r = 1; r < values.length; r++) {
+        if (String(values[r][0] || '').trim() === taskKey) {
+          existingRowIdx = r + 1;
+          break;
+        }
+      }
+
+      // Jika belum ada row taskKey exact, cari fallback (tanggal + nama + ruangan + tugas)
+      if (existingRowIdx === -1 && (empName || username) && namaTugas) {
+        var targetUserAlpha = getAlphaOnly(username);
+        var targetNamaAlpha = getAlphaOnly(empName);
+        var targetTugasAlpha = getAlphaOnly(namaTugas);
+        var targetRuangAlpha = getAlphaOnly(ruangan);
+
+        for (var r = 1; r < values.length; r++) {
+          var row = values[r];
+          var rYear = Number(row[2] || 0);
+          var rMonth = Number(row[3] || 0);
+          var rDay = Number(row[5] || 0);
+          var rUserVal = String(row[9] || '').trim();
+          var rNamaVal = String(row[8] || '').trim();
+          var rUserAlpha = getAlphaOnly(rUserVal);
+          var rNamaAlpha = getAlphaOnly(rNamaVal);
+          var rRuangAlpha = getAlphaOnly(String(row[10] || ''));
+          var rTugas = getAlphaOnly(String(row[11] || ''));
+
+          var isUserMatch = (
+            (targetUserAlpha && (rUserAlpha === targetUserAlpha || rNamaAlpha === targetUserAlpha || isUserAliasMatch(rUserAlpha, targetUserAlpha))) ||
+            (targetNamaAlpha && (rUserAlpha === targetNamaAlpha || rNamaAlpha === targetNamaAlpha || isUserAliasMatch(rNamaAlpha, targetNamaAlpha)))
+          );
+          var isRuangMatch = (!targetRuangAlpha || !rRuangAlpha || rRuangAlpha === targetRuangAlpha);
+
+          if (rDay === targetTanggal && (!rMonth || rMonth === targetBulan) && (!rYear || rYear === targetTahun) && isUserMatch && isRuangMatch && rTugas === targetTugasAlpha) {
+            existingRowIdx = r + 1;
+            break;
+          }
+        }
+      }
+
+      if (existingRowIdx > 0) {
+        var rowToUpdate = values[existingRowIdx - 1].slice();
+        while (rowToUpdate.length < 23) rowToUpdate.push('');
+        rowToUpdate[1] = now; // Timestamp
+        if (willCheckStaff) {
+          rowToUpdate[12] = true; // StatusPetugas = TRUE
+        }
+        rowToUpdate[13] = newStatus; // StatusPengawas
+        rowToUpdate[14] = newStatus ? supervisorName : ''; // NamaPengawas
+        rowToUpdate[15] = newStatus ? waktuValidasiStr : ''; // WaktuValidasiPengawas
+        if (payload.catatan) {
+          rowToUpdate[22] = payload.catatan;
+        }
+        sh.getRange(existingRowIdx, 1, 1, 23).setValues([rowToUpdate.slice(0, 23)]);
+      } else {
+        var newRow = [
+          taskKey,
+          now,
+          targetTahun,
+          targetBulan,
+          namaBulanStr,
+          targetTanggal,
+          Utilities.formatDate(now, "GMT+7", "HH:mm:ss") + " WIB",
+          unitKerja,
+          empName,
+          username,
+          ruangan,
+          namaTugas,
+          (willCheckStaff ? true : (payload.statusPetugas !== undefined ? Boolean(payload.statusPetugas) : false)), // StatusPetugas
+          newStatus, // StatusPengawas
+          newStatus ? supervisorName : '',
+          newStatus ? waktuValidasiStr : '',
+          false, // AdaBuktiDukung
+          '',    // FileIdDrive
+          '',    // FileUrlDrive
+          '',    // FileName
+          '',    // Koordinat
+          '',    // Lokasi
+          payload.catatan || '-'
+        ];
+        sh.appendRow(newRow);
+      }
+
+      // Jika willCheckStaff, perbarui juga sheet personal pegawai jika ada
+      if (willCheckStaff && empSheet) {
+        try {
           var rIdx = Number(payload.sheetRowIndex || 0);
           var cIdx = Number(payload.colIndex || 0);
           if (rIdx >= 1 && cIdx >= 1) {
             empSheet.getRange(rIdx, cIdx).setValue(true);
           }
-        }
-      } catch (eEmpSh) {}
-    }
+        } catch (eEmpSh) {}
+      }
 
-    SpreadsheetApp.flush();
+      SpreadsheetApp.flush();
+    } finally {
+      try { lock.releaseLock(); } catch (eLock) {}
+    }
 
     // Invalidate script caches
     clearScriptCacheKeys([
       "cache_spv_dash_" + targetBulan + "_" + targetTahun,
-      "cache_rekap_terpadu_" + targetBulan + "_" + targetTahun
+      "cache_rekap_terpadu_" + targetBulan + "_" + targetTahun,
+      empSheet ? ("cache_m_" + empSheet.getName() + "_" + targetBulan + "_" + targetTahun) : null
     ]);
     resetMemoryCache();
 
@@ -2047,57 +2180,68 @@ function findPhotosForTask(allPhotos, taskKegiatan, ruangan) {
   var taskAlpha = getAlphaOnly(taskKegiatan || '');
   if (!taskAlpha) return [];
 
-  // 1. Filter seluruh foto yang sesuai dengan uraian kegiatan / tugas
+  var hasRuang = Boolean(ruangan && String(ruangan).trim() && String(ruangan).trim() !== '-' && String(ruangan).trim() !== 'Area Umum' && String(ruangan).trim() !== 'Umum');
+  var targetRuangAlpha = hasRuang ? getAlphaOnly(ruangan) : '';
+
+  // 1. Filter seluruh foto yang sesuai dengan uraian kegiatan / tugas dan ruangan
   var matched = allPhotos.filter(function(p) {
     if (!p || !p.fileId) return false;
     var pAlpha = getAlphaOnly(p.namaTugas || '');
     if (!pAlpha) return false;
 
+    // Validasi kesesuaian ruangan terlebih dahulu jika kegiatan memiliki ruangan spesifik
+    if (hasRuang) {
+      var pRuangRaw = String(p.ruangan || '').trim();
+      var pIsGenericRuang = (!pRuangRaw || pRuangRaw === '-' || pRuangRaw === 'Area Umum' || pRuangRaw === 'Umum');
+      if (!pIsGenericRuang) {
+        var pRuangAlpha = getAlphaOnly(pRuangRaw);
+        var isRuangMatch = (pRuangAlpha === targetRuangAlpha) ||
+          (targetRuangAlpha.length >= 4 && pRuangAlpha.length >= 4 && (targetRuangAlpha.indexOf(pRuangAlpha) !== -1 || pRuangAlpha.indexOf(targetRuangAlpha) !== -1));
+        if (!isRuangMatch) return false;
+      }
+    }
+
     // a. Cocok persis alpha
     if (pAlpha === taskAlpha) return true;
 
-    // b. Substring jika panjang karakter min 6 char
-    if (taskAlpha.length >= 6 && pAlpha.length >= 6) {
+    // b. Substring utuh jika panjang karakter min 10 char
+    if (taskAlpha.length >= 10 && pAlpha.length >= 10) {
       if (taskAlpha.indexOf(pAlpha) !== -1 || pAlpha.indexOf(taskAlpha) !== -1) return true;
     }
 
-    // c. Kata kunci signifikan (> 4 char) cocok min 2 kata
+    // c. Kata kunci signifikan (> 4 char) harus cocok minimal 75% dari jumlah kata signifikan
     var taskWords = (taskKegiatan || '').toLowerCase().split(/[\s\-_,\.\/]+/).filter(function(w) { return w.length > 4; });
     var pWords = (p.namaTugas || '').toLowerCase().split(/[\s\-_,\.\/]+/).filter(function(w) { return w.length > 4; });
+    if (taskWords.length < 2 || pWords.length < 2) return false;
+
     var matches = 0;
     for (var i = 0; i < taskWords.length; i++) {
       var tw = taskWords[i];
       for (var j = 0; j < pWords.length; j++) {
         var pw = pWords[j];
-        if (tw === pw || tw.indexOf(pw) !== -1 || pw.indexOf(tw) !== -1) {
+        if (tw === pw || (tw.length >= 6 && pw.length >= 6 && (tw.indexOf(pw) !== -1 || pw.indexOf(tw) !== -1))) {
           matches++;
           break;
         }
       }
     }
-    return (matches >= 2);
+    var minRequired = Math.max(2, Math.ceil(Math.min(taskWords.length, pWords.length) * 0.75));
+    return (matches >= minRequired);
   });
 
   if (matched.length === 0) return [];
 
-  // 1.b Filter per ruangan jika spesifik ruangan diberikan
-  var hasRuang = Boolean(ruangan && String(ruangan).trim() && String(ruangan).trim() !== '-' && String(ruangan).trim() !== 'Area Umum' && String(ruangan).trim() !== 'Umum');
+  // 1.b Jika ada foto yang cocok spesifik dengan ruangan ini, utamakan foto spesifik ruangan dibandingkan foto ruangan umum
   if (hasRuang) {
-    var targetRuangAlpha = getAlphaOnly(ruangan);
-    var roomMatched = matched.filter(function(p) {
+    var exactRoomMatched = matched.filter(function(p) {
       var pRuangAlpha = getAlphaOnly(p.ruangan || '');
       if (!pRuangAlpha) return false;
-      if (pRuangAlpha === targetRuangAlpha) return true;
-      if (targetRuangAlpha.length >= 4 && pRuangAlpha.length >= 4) {
-        if (targetRuangAlpha.indexOf(pRuangAlpha) !== -1 || pRuangAlpha.indexOf(targetRuangAlpha) !== -1) return true;
-      }
-      return false;
+      return (pRuangAlpha === targetRuangAlpha) ||
+        (targetRuangAlpha.length >= 4 && pRuangAlpha.length >= 4 && (targetRuangAlpha.indexOf(pRuangAlpha) !== -1 || pRuangAlpha.indexOf(targetRuangAlpha) !== -1));
     });
-    // Jika ada foto yang cocok spesifik dengan ruangan ini, gunakan foto tersebut
-    if (roomMatched.length > 0) {
-      matched = roomMatched;
+    if (exactRoomMatched.length > 0) {
+      matched = exactRoomMatched;
     }
-    // Jika tidak ada foto spesifik ruangan (misal foto umum), tetap gunakan matched agar dokumentasi tidak hilang
   }
 
   // 2. Pemeriksaan Duplikasi: Pastikan setiap tanggal pelaksanaan hanya memiliki SATU foto dokumentasi
@@ -2331,8 +2475,22 @@ function getFolderPdfCache(pdfFolder) {
 }
 
 /**
- * Mencari Google Docs yang sudah ada di folder Bukti Dukung (mencegah duplikasi file)
- * Mendukung pemisahan dokumen per ruangan dan pencarian instan via folderDocCache jika tersedia.
+ * Menghasilkan signature unik dari isi dokumen kegiatan (kuantitas + periode + daftar foto)
+ * untuk mendeteksi secara instan apakah Google Doc perlu ditulis ulang atau sudah mutakhir.
+ */
+function buildDocSignature(item, periodeStr, matchingPhotos) {
+  var kuantitas = (item && item.selesai !== undefined) ? item.selesai : ((item && item.target) || 0);
+  var ruang = (item && item.ruangan) ? getAlphaOnly(item.ruangan) : '';
+  var tugas = (item && item.kegiatan) ? getAlphaOnly(item.kegiatan) : '';
+  var photoIds = (matchingPhotos || []).map(function(p) {
+    return (p.fileId || '') + ':' + (p.tanggal || '');
+  }).join(',');
+  return 'SIMPELKU_SIG_v2|' + ruang + '|' + tugas + '|' + kuantitas + '|' + periodeStr + '|' + photoIds;
+}
+
+/**
+ * Mencari Google Docs yang sudah ada di folder Bukti Dukung (mencegah duplikasi & mencegah tabrakan nama)
+ * Menggunakan pencocokan nama eksak dan full-alpha tanpa pemotongan 20 karakter.
  */
 function findExistingDocFile(folder, taskKegiatan, empName, bulanNama, tahun, folderCache, ruangan) {
   if (isHitungSkorTask(taskKegiatan)) return null;
@@ -2341,62 +2499,46 @@ function findExistingDocFile(folder, taskKegiatan, empName, bulanNama, tahun, fo
     var ruangClean = hasRuang ? String(ruangan).trim() : '';
     var docTitlePrefix = hasRuang ? (sanitizeFileName(ruangClean) + " - ") : "";
     var expectedDocName = "Bukti Dukung - " + docTitlePrefix + sanitizeFileName(taskKegiatan) + " - " + cleanStr(empName) + " - " + bulanNama + " " + tahun;
+    var expectedAlpha = getAlphaOnly(expectedDocName);
+
+    var legacyDocNameNoRuang = "Bukti Dukung - " + sanitizeFileName(taskKegiatan) + " - " + cleanStr(empName) + " - " + bulanNama + " " + tahun;
+    var legacyAlphaNoRuang = getAlphaOnly(legacyDocNameNoRuang);
 
     if (folderCache) {
       if (folderCache.byExactName && folderCache.byExactName[expectedDocName]) {
         return folderCache.byExactName[expectedDocName];
       }
-      var taskAlpha = getAlphaOnly(taskKegiatan || '');
-      var empAlpha = getAlphaOnly(empName || '');
-      var ruangAlpha = hasRuang ? getAlphaOnly(ruangClean) : '';
-      var subAlpha = taskAlpha.substring(0, Math.min(20, taskAlpha.length));
-      var empSub = empAlpha.substring(0, Math.min(8, empAlpha.length));
-      var blnLower = String(bulanNama || '').toLowerCase();
-
       for (var k = 0; k < folderCache.list.length; k++) {
         var it = folderCache.list[k];
-        if (subAlpha && it.nameAlpha.indexOf(subAlpha) !== -1) {
-          if (hasRuang) {
-            var ruangSub = ruangAlpha.substring(0, Math.min(10, ruangAlpha.length));
-            if (ruangSub && it.nameAlpha.indexOf(ruangSub) === -1) {
-              continue; // Ruangan berbeda, jangan anggap sebagai file yang sama!
-            }
-          }
-          if (!empAlpha || it.nameAlpha.indexOf(empSub) !== -1 || it.name.toLowerCase().indexOf(blnLower) !== -1) {
-            return it.file;
-          }
+        if (it.nameAlpha === expectedAlpha) {
+          return it.file;
+        }
+        if (!hasRuang && it.nameAlpha === legacyAlphaNoRuang) {
+          return it.file;
         }
       }
       return null;
     }
 
     // Direct scan fallback jika folderCache tidak diberikan
-    var files = folder.getFiles();
-    var taskAlpha = getAlphaOnly(taskKegiatan || '');
-    var empAlpha = getAlphaOnly(empName || '');
-    var ruangAlpha = hasRuang ? getAlphaOnly(ruangClean) : '';
-    var subAlpha = taskAlpha.substring(0, Math.min(20, taskAlpha.length));
+    var files = folder.getFilesByName(expectedDocName);
     var docMime = (typeof MimeType !== 'undefined' && MimeType.GOOGLE_DOCS) ? MimeType.GOOGLE_DOCS : 'application/vnd.google-apps.document';
-
     while (files.hasNext()) {
       var f = files.next();
       var mime = f.getMimeType();
-      if (mime !== docMime && mime !== 'application/vnd.google-apps.document') continue;
+      if (mime === docMime || mime === 'application/vnd.google-apps.document') {
+        return f;
+      }
+    }
 
-      var fName = f.getName();
-      if (fName === expectedDocName) return f;
-
-      var fAlpha = getAlphaOnly(fName);
-      if (subAlpha && fAlpha.indexOf(subAlpha) !== -1) {
-        if (hasRuang) {
-          var ruangSub = ruangAlpha.substring(0, Math.min(10, ruangAlpha.length));
-          if (ruangSub && fAlpha.indexOf(ruangSub) === -1) {
-            continue;
-          }
-        }
-        if (!empAlpha || fAlpha.indexOf(empAlpha.substring(0, Math.min(8, empAlpha.length))) !== -1 || fName.toLowerCase().indexOf(bulanNama.toLowerCase()) !== -1) {
-          return f;
-        }
+    var allFiles = folder.getFiles();
+    while (allFiles.hasNext()) {
+      var f2 = allFiles.next();
+      var mime2 = f2.getMimeType();
+      if (mime2 !== docMime && mime2 !== 'application/vnd.google-apps.document') continue;
+      var fAlpha = getAlphaOnly(f2.getName());
+      if (fAlpha === expectedAlpha || (!hasRuang && fAlpha === legacyAlphaNoRuang)) {
+        return f2;
       }
     }
   } catch (err) {
@@ -2689,8 +2831,139 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
 
 /**
  * ========================================================================
+ * HELPER PERSIAPAN & CACHE BATCH GENERATE DOKUMEN / KIPAPP
+ * Mengeliminasi pembacaan ulang spreadsheet & penelusuran 6 folder Drive di tiap batch
+ * ========================================================================
+ */
+function getOrBuildGeneratePrepData(token, targetUsername, selMonth, selYear, session, isBatchContinuation, needPdfFolder) {
+  var userKey = getAlphaOnly(targetUsername || session.username || session.namaPegawai);
+  var prepCacheKey = "cache_gen_prep_" + userKey + "_" + selMonth + "_" + selYear;
+
+  if (isBatchContinuation) {
+    var cachedPrep = getScriptCacheData(prepCacheKey);
+    if (cachedPrep && cachedPrep.buktiDukungFolderId && Array.isArray(cachedPrep.eligibleItems)) {
+      try {
+        var bdFolder = DriveApp.getFolderById(cachedPrep.buktiDukungFolderId);
+        var empFolder = DriveApp.getFolderById(cachedPrep.employeeFolderId);
+        var pFolder = null;
+        if (needPdfFolder) {
+          if (cachedPrep.pdfFolderId) {
+            pFolder = DriveApp.getFolderById(cachedPrep.pdfFolderId);
+          } else {
+            pFolder = getOrCreateChildFolder(bdFolder, "Bukti Dukung PDF", true);
+            cachedPrep.pdfFolderId = pFolder.getId();
+            cachedPrep.folderPdfUrl = String(pFolder.getUrl() || '').replace(/\\/g, '').trim();
+            putScriptCacheData(prepCacheKey, cachedPrep, 300);
+          }
+        }
+        return {
+          success: true,
+          prep: cachedPrep,
+          employeeFolder: empFolder,
+          buktiDukungFolder: bdFolder,
+          pdfFolder: pFolder
+        };
+      } catch (eFolderCache) {
+        // Jika folder ID di cache tidak valid, lanjut bangun ulang di bawah
+      }
+    }
+  }
+
+  var repData = getExportLaporanData(token, 'individu', selMonth, selYear, targetUsername);
+  if (!repData || !repData.success || !repData.data) {
+    return {
+      success: false,
+      message: (repData && repData.message) ? repData.message : "Gagal mengambil data checklist pegawai untuk periode yang dipilih."
+    };
+  }
+
+  var report = repData.data;
+  var empName = (report.pegawai && report.pegawai.namaPegawai) || session.namaPegawai || session.username;
+  var resolvedUsername = (report.pegawai && report.pegawai.username) || targetUsername || session.username;
+  var unitKerja = (report.pegawai && report.pegawai.unit) || resolveUnitKerja(null, empName, targetUsername, session);
+  var namaBulanStr = (report.periode && report.periode.namaBulan) || ('Bulan_' + selMonth);
+  var daysInMonth = (report.periode && report.periode.daysInMonth) || new Date(selYear, selMonth, 0).getDate();
+  var periodeStr = "1–" + daysInMonth + " " + namaBulanStr + " " + selYear;
+
+  var rawItems = report.items || [];
+  var allPhotos = report.buktiDukung || [];
+
+  // Pasangkan foto satu kali saja untuk setiap kegiatan yang memenuhi syarat
+  var eligibleItems = [];
+  for (var i = 0; i < rawItems.length; i++) {
+    var itm = rawItems[i];
+    var namaTugas = (itm && itm.kegiatan) ? String(itm.kegiatan).trim() : '';
+    if (!namaTugas || isHitungSkorTask(namaTugas)) continue;
+    var photos = findPhotosForTask(allPhotos, namaTugas, itm.ruangan);
+    if (!photos || photos.length === 0) continue;
+    eligibleItems.push({
+      ruangan: itm.ruangan || '',
+      kegiatan: namaTugas,
+      target: itm.target || 0,
+      selesai: itm.selesai !== undefined ? itm.selesai : (itm.target || 0),
+      matchingPhotos: photos
+    });
+  }
+
+  if (eligibleItems.length === 0) {
+    return {
+      success: false,
+      message: "Tidak ditemukan kegiatan yang memiliki dokumentasi/bukti dukung foto untuk pegawai " + empName + " pada periode " + periodeStr + ". Dokumen bukti dukung hanya dibuat untuk kegiatan yang telah memiliki dokumentasi foto."
+    };
+  }
+
+  var rootInfo = resolveRootFolder(GOOGLE_DRIVE_ROOT_FOLDER_ID);
+  var rootFolder = rootInfo.folder;
+
+  var yearFolder = getOrCreateChildFolder(rootFolder, String(selYear), false);
+  var unitFolder = getOrCreateChildFolder(yearFolder, unitKerja, false);
+  var monthFolder = getOrCreateChildFolder(unitFolder, namaBulanStr, false);
+  var employeeFolder = getOrCreateChildFolder(monthFolder, empName, false);
+  var buktiDukungFolder = getOrCreateChildFolder(employeeFolder, "Bukti Dukung", true);
+  var pdfFolder = needPdfFolder ? getOrCreateChildFolder(buktiDukungFolder, "Bukti Dukung PDF", true) : null;
+
+  if (! isBatchContinuation) {
+    try {
+      buktiDukungFolder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      if (pdfFolder) pdfFolder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (eShare) {}
+  }
+
+  var cleanDocFolderUrl = String(buktiDukungFolder.getUrl() || '').replace(/\\/g, '').trim();
+  var cleanEmpFolderUrl = String(employeeFolder.getUrl() || '').replace(/\\/g, '').trim();
+  var cleanPdfFolderUrl = pdfFolder ? String(pdfFolder.getUrl() || '').replace(/\\/g, '').trim() : '';
+
+  var prepObj = {
+    empName: empName,
+    username: resolvedUsername,
+    unitKerja: unitKerja,
+    namaBulanStr: namaBulanStr,
+    daysInMonth: daysInMonth,
+    periodeStr: periodeStr,
+    employeeFolderId: employeeFolder.getId(),
+    buktiDukungFolderId: buktiDukungFolder.getId(),
+    pdfFolderId: pdfFolder ? pdfFolder.getId() : '',
+    folderBuktiDukungUrl: cleanDocFolderUrl,
+    folderPegawaiUrl: cleanEmpFolderUrl,
+    folderPdfUrl: cleanPdfFolderUrl,
+    eligibleItems: eligibleItems
+  };
+
+  putScriptCacheData(prepCacheKey, prepObj, 300);
+
+  return {
+    success: true,
+    prep: prepObj,
+    employeeFolder: employeeFolder,
+    buktiDukungFolder: buktiDukungFolder,
+    pdfFolder: pdfFolder
+  };
+}
+
+/**
+ * ========================================================================
  * BACKEND ACTION: GENERATE REKAPITULASI DOKUMEN PER KEGIATAN (GOOGLE DOCS)
- * Mendukung batch chunking (startIndex & batchSize) untuk performa cepat dan bebas timeout
+ * Mendukung batch chunking (startIndex & batchSize), signature change detection, dan bebas timeout
  * ========================================================================
  */
 function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIndex, batchSize) {
@@ -2707,180 +2980,164 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
     var selMonth = bulan ? Number(bulan) : (now.getMonth() + 1);
     var selYear = tahun ? Number(tahun) : now.getFullYear();
 
-    var repData = getExportLaporanData(token, 'individu', selMonth, selYear, targetUsername);
-    if (!repData || !repData.success || !repData.data) {
-      return {
-        success: false,
-        message: (repData && repData.message) ? repData.message : "Gagal mengambil data checklist pegawai untuk periode yang dipilih."
-      };
-    }
-
-    var report = repData.data;
-    var empName = (report.pegawai && report.pegawai.namaPegawai) || session.namaPegawai || session.username;
-    var unitKerja = (report.pegawai && report.pegawai.unit) || resolveUnitKerja(null, empName, targetUsername, session);
-    var namaBulanStr = (report.periode && report.periode.namaBulan) || ('Bulan_' + selMonth);
-    var daysInMonth = (report.periode && report.periode.daysInMonth) || new Date(selYear, selMonth, 0).getDate();
-    var periodeStr = "1–" + daysInMonth + " " + namaBulanStr + " " + selYear;
-
-    var rawItems = report.items || [];
-    var allPhotos = report.buktiDukung || [];
-
-    // Validasi & filter: lewati kegiatan HITUNG SKOR dan kegiatan yang tidak memiliki foto bukti dukung
-    var items = filterEligibleBuktiDukungTasks(rawItems, allPhotos);
-    if (items.length === 0) {
-      return {
-        success: false,
-        message: "Tidak ditemukan kegiatan yang memiliki dokumentasi/bukti dukung foto untuk pegawai " + empName + " pada periode " + periodeStr + ". Dokumen bukti dukung hanya dibuat untuk kegiatan yang telah memiliki dokumentasi foto."
-      };
-    }
-
-    // 1. Dapatkan Folder Induk Google Drive
-    var rootInfo = resolveRootFolder(GOOGLE_DRIVE_ROOT_FOLDER_ID);
-    var rootFolder = rootInfo.folder;
-
-    // 2. Bangun Hierarki Folder: Induk -> [Tahun] -> [Unit] -> [Bulan] -> [Nama Pegawai]
-    var yearFolder = getOrCreateChildFolder(rootFolder, String(selYear));
-    var unitFolder = getOrCreateChildFolder(yearFolder, unitKerja);
-    var monthFolder = getOrCreateChildFolder(unitFolder, namaBulanStr);
-    var employeeFolder = getOrCreateChildFolder(monthFolder, empName);
-
-    // 3. Buat / Dapatkan Folder 'Bukti Dukung' di Dalam Folder Pegawai
-    var buktiDukungFolder = getOrCreateChildFolder(employeeFolder, "Bukti Dukung");
-    try {
-      buktiDukungFolder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-    } catch (eShare) {}
-
-    // Inisialisasi cache folder Google Docs sekali saja untuk efisiensi tinggi
-    var folderDocCache = getFolderDocCache(buktiDukungFolder);
-
-    // Bersihkan file sisa HITUNG SKOR jika ada di Google Drive dari proses sebelumnya
-    if (folderDocCache && folderDocCache.list) {
-      for (var f = 0; f < folderDocCache.list.length; f++) {
-        var docItem = folderDocCache.list[f];
-        if (docItem && docItem.name && isHitungSkorTask(docItem.name)) {
-          try {
-            docItem.file.setTrashed(true);
-            delete folderDocCache.byExactName[docItem.name];
-          } catch (eTr) {}
-        }
-      }
-    }
-
-    // 4. Pengelolaan Slice Batch untuk Mencegah Timeout (Chunking Support)
     var isBatchMode = (startIndex !== undefined && startIndex !== null);
     var sIdx = isBatchMode ? Math.max(0, Number(startIndex) || 0) : 0;
-    var bSize = isBatchMode ? Math.max(1, Number(batchSize) || 4) : items.length;
-    var eIdx = Math.min(items.length, sIdx + bSize);
-    var itemsToProcess = isBatchMode ? items.slice(sIdx, eIdx) : items;
 
-    var processedItems = [];
-    var errors = [];
-
-    for (var i = 0; i < itemsToProcess.length; i++) {
-      var item = itemsToProcess[i];
-      var globalIdx = sIdx + i;
-      var namaTugas = item.kegiatan || 'Pelaksanaan Tugas';
-      var itemRuangan = item.ruangan || '';
-
-      // Pengecualian kegiatan HITUNG SKOR
-      if (isHitungSkorTask(namaTugas)) continue;
-
-      var matchingPhotos = findPhotosForTask(allPhotos, namaTugas, itemRuangan);
-      // Validasi ketersediaan bukti dukung: lewati jika tidak ada dokumentasi foto
-      if (!matchingPhotos || matchingPhotos.length === 0) continue;
-
-      try {
-        var existingDocFile = findExistingDocFile(buktiDukungFolder, namaTugas, empName, namaBulanStr, selYear, folderDocCache, itemRuangan);
-        var docObj = null;
-        var docFile = null;
-        var actionStatus = 'updated';
-
-        if (existingDocFile) {
-          docObj = DocumentApp.openById(existingDocFile.getId());
-          buildGoogleDocContent(docObj, item, empName, periodeStr, matchingPhotos);
-          docObj.saveAndClose();
-          docFile = existingDocFile;
-          actionStatus = 'updated';
-        } else {
-          var hasRuang = Boolean(itemRuangan && String(itemRuangan).trim() && String(itemRuangan).trim() !== '-' && String(itemRuangan).trim() !== 'Area Umum' && String(itemRuangan).trim() !== 'Umum');
-          var docTitlePrefix = hasRuang ? (sanitizeFileName(itemRuangan) + " - ") : "";
-          var docName = "Bukti Dukung - " + docTitlePrefix + sanitizeFileName(namaTugas) + " - " + cleanStr(empName) + " - " + namaBulanStr + " " + selYear;
-          docObj = DocumentApp.create(docName);
-          buildGoogleDocContent(docObj, item, empName, periodeStr, matchingPhotos);
-          docObj.saveAndClose();
-
-          docFile = DriveApp.getFileById(docObj.getId());
-          try {
-            docFile.moveTo(buktiDukungFolder);
-          } catch (eMove) {
-            buktiDukungFolder.addFile(docFile);
-            try { DriveApp.getRootFolder().removeFile(docFile); } catch (eRem) {}
-          }
-          try {
-            docFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-          } catch (eS) {}
-          actionStatus = 'created';
-
-          // Daftarkan ke folderDocCache
-          folderDocCache.byExactName[docName] = docFile;
-          folderDocCache.list.push({ file: docFile, name: docName, nameAlpha: getAlphaOnly(docName) });
-        }
-
-        var cleanDocUrl = String(docFile.getUrl() || '').replace(/\\/g, '').trim();
-        processedItems.push({
-          no: globalIdx + 1,
-          ruangan: itemRuangan,
-          kegiatan: namaTugas,
-          kuantitas: item.selesai !== undefined ? item.selesai : (item.target || 0),
-          target: item.target || 0,
-          selesai: item.selesai || 0,
-          docId: docFile.getId(),
-          docUrl: cleanDocUrl,
-          docName: docFile.getName(),
-          action: actionStatus,
-          totalFoto: matchingPhotos.length
-        });
-
-      } catch (eDoc) {
-        errors.push("Gagal memproses kegiatan '" + namaTugas + "': " + eDoc.message);
-      }
-    }
-
-    if (processedItems.length === 0 && itemsToProcess.length > 0) {
+    var prepRes = getOrBuildGeneratePrepData(token, targetUsername, selMonth, selYear, session, (isBatchMode && sIdx > 0), false);
+    if (!prepRes || !prepRes.success) {
       return {
         success: false,
-        message: "Gagal membuat dokumen kegiatan: " + (errors.join(' | ') || "Terjadi kesalahan internal.")
+        message: (prepRes && prepRes.message) ? prepRes.message : "Gagal menyiapkan data dokumen kegiatan."
       };
     }
 
-    var isComplete = (eIdx >= items.length);
-    var cleanDocFolderUrl = String(buktiDukungFolder.getUrl() || '').replace(/\\/g, '').trim();
-    var cleanEmpFolderUrl = String(employeeFolder.getUrl() || '').replace(/\\/g, '').trim();
+    var prep = prepRes.prep;
+    var empName = prep.empName;
+    var unitKerja = prep.unitKerja;
+    var namaBulanStr = prep.namaBulanStr;
+    var periodeStr = prep.periodeStr;
+    var items = prep.eligibleItems;
+    var buktiDukungFolder = prepRes.buktiDukungFolder;
 
-    return {
-      success: true,
-      message: isBatchMode
-        ? ("Berhasil memproses dokumen " + (sIdx + 1) + "–" + eIdx + " dari " + items.length + " kegiatan.")
-        : ("Berhasil menghasilkan " + processedItems.length + " dokumen rekapitulasi Google Docs di folder Bukti Dukung!"),
-      data: {
-        namaPegawai: empName,
-        username: (report.pegawai && report.pegawai.username) || targetUsername,
-        unitKerja: unitKerja,
-        periodeStr: periodeStr,
-        bulan: selMonth,
-        tahun: selYear,
-        folderBuktiDukungId: buktiDukungFolder.getId(),
-        folderBuktiDukungUrl: cleanDocFolderUrl,
-        folderPegawaiUrl: cleanEmpFolderUrl,
-        totalItems: items.length,
-        startIndex: sIdx,
-        processedCount: eIdx,
-        isComplete: isComplete,
-        nextIndex: isComplete ? null : eIdx,
-        items: processedItems,
-        errors: errors
+    var lock = LockService.getScriptLock();
+    lock.tryLock(25000);
+    try {
+      // Inisialisasi cache folder Google Docs sekali saja untuk efisiensi tinggi
+      var folderDocCache = getFolderDocCache(buktiDukungFolder);
+
+      // Bersihkan file sisa HITUNG SKOR pada batch pertama jika ada
+      if (sIdx === 0 && folderDocCache && folderDocCache.list) {
+        for (var f = 0; f < folderDocCache.list.length; f++) {
+          var docItem = folderDocCache.list[f];
+          if (docItem && docItem.name && isHitungSkorTask(docItem.name)) {
+            try {
+              docItem.file.setTrashed(true);
+              delete folderDocCache.byExactName[docItem.name];
+            } catch (eTr) {}
+          }
+        }
       }
-    };
+
+      // 4. Pengelolaan Slice Batch untuk Mencegah Timeout (Chunking Support)
+      var bSize = isBatchMode ? Math.max(1, Number(batchSize) || 4) : items.length;
+      var eIdx = Math.min(items.length, sIdx + bSize);
+      var itemsToProcess = isBatchMode ? items.slice(sIdx, eIdx) : items;
+
+      var processedItems = [];
+      var errors = [];
+
+      for (var i = 0; i < itemsToProcess.length; i++) {
+        var item = itemsToProcess[i];
+        var globalIdx = sIdx + i;
+        var namaTugas = item.kegiatan || 'Pelaksanaan Tugas';
+        var itemRuangan = item.ruangan || '';
+
+        if (isHitungSkorTask(namaTugas)) continue;
+
+        var matchingPhotos = item.matchingPhotos || [];
+        if (!matchingPhotos || matchingPhotos.length === 0) continue;
+
+        try {
+          var existingDocFile = findExistingDocFile(buktiDukungFolder, namaTugas, empName, namaBulanStr, selYear, folderDocCache, itemRuangan);
+          var expectedSig = buildDocSignature(item, periodeStr, matchingPhotos);
+          var docObj = null;
+          var docFile = null;
+          var actionStatus = 'updated';
+
+          if (existingDocFile) {
+            var currentSig = '';
+            try { currentSig = existingDocFile.getDescription() || ''; } catch (eDesc) {}
+            if (currentSig === expectedSig) {
+              // Dokumen sudah mutakhir, tidak perlu buka/tulis ulang (mempertahankan timestamp untuk Smart PDF Cache)
+              docFile = existingDocFile;
+              actionStatus = 'updated';
+            } else {
+              docObj = DocumentApp.openById(existingDocFile.getId());
+              buildGoogleDocContent(docObj, item, empName, periodeStr, matchingPhotos);
+              docObj.saveAndClose();
+              try { existingDocFile.setDescription(expectedSig); } catch (eSetDesc) {}
+              docFile = existingDocFile;
+              actionStatus = 'updated';
+            }
+          } else {
+            var hasRuang = Boolean(itemRuangan && String(itemRuangan).trim() && String(itemRuangan).trim() !== '-' && String(itemRuangan).trim() !== 'Area Umum' && String(itemRuangan).trim() !== 'Umum');
+            var docTitlePrefix = hasRuang ? (sanitizeFileName(itemRuangan) + " - ") : "";
+            var docName = "Bukti Dukung - " + docTitlePrefix + sanitizeFileName(namaTugas) + " - " + cleanStr(empName) + " - " + namaBulanStr + " " + selYear;
+            docObj = DocumentApp.create(docName);
+            buildGoogleDocContent(docObj, item, empName, periodeStr, matchingPhotos);
+            docObj.saveAndClose();
+
+            docFile = DriveApp.getFileById(docObj.getId());
+            try {
+              docFile.moveTo(buktiDukungFolder);
+            } catch (eMove) {
+              buktiDukungFolder.addFile(docFile);
+              try { DriveApp.getRootFolder().removeFile(docFile); } catch (eRem) {}
+            }
+            try { docFile.setDescription(expectedSig); } catch (eSetDesc2) {}
+            actionStatus = 'created';
+
+            // Daftarkan ke folderDocCache
+            folderDocCache.byExactName[docName] = docFile;
+            folderDocCache.list.push({ file: docFile, name: docName, nameAlpha: getAlphaOnly(docName) });
+          }
+
+          var cleanDocUrl = String(docFile.getUrl() || '').replace(/\\/g, '').trim();
+          processedItems.push({
+            no: globalIdx + 1,
+            ruangan: itemRuangan,
+            kegiatan: namaTugas,
+            kuantitas: item.selesai !== undefined ? item.selesai : (item.target || 0),
+            target: item.target || 0,
+            selesai: item.selesai || 0,
+            docId: docFile.getId(),
+            docUrl: cleanDocUrl,
+            docName: docFile.getName(),
+            action: actionStatus,
+            totalFoto: matchingPhotos.length
+          });
+
+        } catch (eDoc) {
+          errors.push("Gagal memproses kegiatan '" + namaTugas + "': " + eDoc.message);
+        }
+      }
+
+      if (processedItems.length === 0 && itemsToProcess.length > 0) {
+        return {
+          success: false,
+          message: "Gagal membuat dokumen kegiatan: " + (errors.join(' | ') || "Terjadi kesalahan internal.")
+        };
+      }
+
+      var isComplete = (eIdx >= items.length);
+
+      return {
+        success: true,
+        message: isBatchMode
+          ? ("Berhasil memproses dokumen " + (sIdx + 1) + "–" + eIdx + " dari " + items.length + " kegiatan.")
+          : ("Berhasil menghasilkan " + processedItems.length + " dokumen rekapitulasi Google Docs di folder Bukti Dukung!"),
+        data: {
+          namaPegawai: empName,
+          username: prep.username,
+          unitKerja: unitKerja,
+          periodeStr: periodeStr,
+          bulan: selMonth,
+          tahun: selYear,
+          folderBuktiDukungId: prep.buktiDukungFolderId,
+          folderBuktiDukungUrl: prep.folderBuktiDukungUrl,
+          folderPegawaiUrl: prep.folderPegawaiUrl,
+          totalItems: items.length,
+          startIndex: sIdx,
+          processedCount: eIdx,
+          isComplete: isComplete,
+          nextIndex: isComplete ? null : eIdx,
+          items: processedItems,
+          errors: errors
+        }
+      };
+    } finally {
+      try { lock.releaseLock(); } catch (eLock) {}
+    }
 
   } catch (err) {
     return {
@@ -2910,370 +3167,355 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
     var selMonth = bulan ? Number(bulan) : (now.getMonth() + 1);
     var selYear = tahun ? Number(tahun) : now.getFullYear();
 
-    var repData = getExportLaporanData(token, 'individu', selMonth, selYear, targetUsername);
-    if (!repData || !repData.success || !repData.data) {
-      return {
-        success: false,
-        message: (repData && repData.message) ? repData.message : "Gagal mengambil data checklist pegawai untuk Kipapp."
-      };
-    }
-
-    var report = repData.data;
-    var empName = (report.pegawai && report.pegawai.namaPegawai) || session.namaPegawai || session.username;
-    var unitKerja = (report.pegawai && report.pegawai.unit) || resolveUnitKerja(null, empName, targetUsername, session);
-    var namaBulanStr = (report.periode && report.periode.namaBulan) || ('Bulan_' + selMonth);
-    var daysInMonth = (report.periode && report.periode.daysInMonth) || new Date(selYear, selMonth, 0).getDate();
-    var periodeStr = "1–" + daysInMonth + " " + namaBulanStr + " " + selYear;
-
-    var rawItems = report.items || [];
-    var allPhotos = report.buktiDukung || [];
-
-    // Validasi & filter: lewati kegiatan HITUNG SKOR dan kegiatan yang tidak memiliki foto bukti dukung
-    var items = filterEligibleBuktiDukungTasks(rawItems, allPhotos);
-    if (items.length === 0) {
-      return {
-        success: false,
-        message: "Tidak ditemukan kegiatan yang memiliki dokumentasi bukti dukung untuk pegawai " + empName + " pada periode " + periodeStr + "."
-      };
-    }
-
-    // 1. Dapatkan Folder Induk Google Drive
-    var rootInfo = resolveRootFolder(GOOGLE_DRIVE_ROOT_FOLDER_ID);
-    var rootFolder = rootInfo.folder;
-
-    // 2. Hierarki Folder Pegawai
-    var yearFolder = getOrCreateChildFolder(rootFolder, String(selYear));
-    var unitFolder = getOrCreateChildFolder(yearFolder, unitKerja);
-    var monthFolder = getOrCreateChildFolder(unitFolder, namaBulanStr);
-    var employeeFolder = getOrCreateChildFolder(monthFolder, empName);
-
-    // 3. Folder 'Bukti Dukung' & 'Bukti Dukung PDF'
-    var buktiDukungFolder = getOrCreateChildFolder(employeeFolder, "Bukti Dukung");
-    var pdfFolder = getOrCreateChildFolder(buktiDukungFolder, "Bukti Dukung PDF");
-
-    try {
-      buktiDukungFolder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-      pdfFolder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-    } catch (eShare) {}
-
-    // Inisialisasi cache folder Google Docs & PDF sekali saja untuk efisiensi tinggi
-    var folderDocCache = getFolderDocCache(buktiDukungFolder);
-    var pdfCache = getFolderPdfCache(pdfFolder);
-
-    // Bersihkan file sisa HITUNG SKOR jika ada di Google Drive dari proses sebelumnya
-    if (folderDocCache && folderDocCache.list) {
-      for (var f = 0; f < folderDocCache.list.length; f++) {
-        var docItem = folderDocCache.list[f];
-        if (docItem && docItem.name && isHitungSkorTask(docItem.name)) {
-          try {
-            docItem.file.setTrashed(true);
-            delete folderDocCache.byExactName[docItem.name];
-          } catch (eTr) {}
-        }
-      }
-    }
-    if (pdfCache && pdfCache.list) {
-      for (var p = 0; p < pdfCache.list.length; p++) {
-        var pdfFile = pdfCache.list[p];
-        if (pdfFile && pdfFile.getName && isHitungSkorTask(pdfFile.getName())) {
-          try {
-            pdfFile.setTrashed(true);
-            delete pdfCache.byName[pdfFile.getName()];
-          } catch (eTrPdf) {}
-        }
-      }
-    }
-
-    // 4. Pengelolaan Slice Batch
     var isBatchMode = (startIndex !== undefined && startIndex !== null);
     var sIdx = isBatchMode ? Math.max(0, Number(startIndex) || 0) : 0;
-    var bSize = isBatchMode ? Math.max(1, Number(batchSize) || 4) : items.length;
-    var eIdx = Math.min(items.length, sIdx + bSize);
-    var itemsToProcess = isBatchMode ? items.slice(sIdx, eIdx) : items;
-    var isLastBatch = (eIdx >= items.length);
 
-    var processedResults = [];
-    var pdfErrors = [];
-
-    // Proses konversi PDF untuk batch saat ini
-    for (var i = 0; i < itemsToProcess.length; i++) {
-      var item = itemsToProcess[i];
-      var globalIdx = sIdx + i;
-      var namaTugas = item.kegiatan || 'Pelaksanaan Tugas';
-      var itemRuangan = item.ruangan || '';
-
-      // Pengecualian kegiatan HITUNG SKOR
-      if (isHitungSkorTask(namaTugas)) continue;
-
-      var matchingPhotos = findPhotosForTask(allPhotos, namaTugas, itemRuangan);
-      // Validasi ketersediaan bukti dukung: lewati jika tidak ada dokumentasi foto
-      if (!matchingPhotos || matchingPhotos.length === 0) continue;
-      var kuantitas = item.selesai !== undefined ? item.selesai : (item.target || 0);
-      var rincianNarasi = formatRincianKegiatanNarrative(namaTugas, kuantitas, periodeStr);
-
-      var docFile = findExistingDocFile(buktiDukungFolder, namaTugas, empName, namaBulanStr, selYear, folderDocCache, itemRuangan);
-
-      // Jika file Doc belum ada, buat langsung
-      if (!docFile) {
-        try {
-          var hasRuang = Boolean(itemRuangan && String(itemRuangan).trim() && String(itemRuangan).trim() !== '-' && String(itemRuangan).trim() !== 'Area Umum' && String(itemRuangan).trim() !== 'Umum');
-          var docTitlePrefix = hasRuang ? (sanitizeFileName(itemRuangan) + " - ") : "";
-          var docName = "Bukti Dukung - " + docTitlePrefix + sanitizeFileName(namaTugas) + " - " + cleanStr(empName) + " - " + namaBulanStr + " " + selYear;
-          var docObj = DocumentApp.create(docName);
-          buildGoogleDocContent(docObj, item, empName, periodeStr, matchingPhotos);
-          docObj.saveAndClose();
-
-          docFile = DriveApp.getFileById(docObj.getId());
-          try {
-            docFile.moveTo(buktiDukungFolder);
-          } catch (eMove) {
-            buktiDukungFolder.addFile(docFile);
-            try { DriveApp.getRootFolder().removeFile(docFile); } catch (eRem) {}
-          }
-          try {
-            docFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-          } catch (eS) {}
-
-          folderDocCache.byExactName[docName] = docFile;
-          folderDocCache.list.push({ file: docFile, name: docName, nameAlpha: getAlphaOnly(docName) });
-        } catch (eCreateDoc) {
-          pdfErrors.push("Gagal membuat Google Doc untuk " + namaTugas + ": " + eCreateDoc.message);
-          continue;
-        }
-      }
-
-      var docUrl = docFile.getUrl();
-      var cleanDocUrl = String(docUrl || '').replace(/\\/g, '').trim();
-      var pdfName = sanitizeFileName(docFile.getName()) + ".pdf";
-      var pdfUrl = '';
-
-      // Ekspor Google Docs ke PDF dengan Smart Caching (hanya ekspor jika belum ada atau doc lebih baru)
-      var existingPdf = pdfCache.byName ? pdfCache.byName[pdfName] : null;
-      var needsExport = true;
-
-      if (existingPdf) {
-        try {
-          var pdfUpdated = existingPdf.getLastUpdated().getTime();
-          var docUpdated = docFile.getLastUpdated().getTime();
-          if (pdfUpdated >= docUpdated) {
-            pdfUrl = existingPdf.getUrl();
-            needsExport = false;
-          } else {
-            try { existingPdf.setTrashed(true); } catch (eTrash) {}
-          }
-        } catch (eCheck) {
-          needsExport = true;
-        }
-      }
-
-      if (needsExport) {
-        try {
-          var pdfBlob = docFile.getAs('application/pdf');
-          pdfBlob.setName(pdfName);
-
-          var pdfFile = pdfFolder.createFile(pdfBlob);
-          try {
-            pdfFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-          } catch (eS2) {}
-
-          pdfUrl = pdfFile.getUrl();
-          if (pdfCache.byName) {
-            pdfCache.byName[pdfName] = pdfFile;
-          }
-        } catch (ePdf) {
-          pdfErrors.push("Ekspor PDF untuk '" + namaTugas + "' gagal: " + ePdf.message);
-          pdfUrl = docUrl; // Fallback ke Doc URL jika PDF gagal
-        }
-      }
-
-      var cleanPdfUrl = String(pdfUrl || '').replace(/\\/g, '').trim();
-
-      processedResults.push({
-        no: globalIdx + 1,
-        rincianKegiatan: rincianNarasi,
-        uraianKegiatan: namaTugas,
-        satuan: "Kegiatan",
-        kuantitas: kuantitas,
-        linkBuktiDukung: cleanDocUrl,
-        linkPdf: cleanPdfUrl,
-        tanggalPelaksanaan: periodeStr
-      });
+    var prepRes = getOrBuildGeneratePrepData(token, targetUsername, selMonth, selYear, session, (isBatchMode && sIdx > 0), true);
+    if (!prepRes || !prepRes.success) {
+      return {
+        success: false,
+        message: (prepRes && prepRes.message) ? prepRes.message : "Gagal mengambil data checklist pegawai untuk Kipapp."
+      };
     }
 
-    var kipappFileName = "Kipapp - " + sanitizeFileName(empName) + " - " + namaBulanStr + " " + selYear;
-    var kipappSs = null;
+    var prep = prepRes.prep;
+    var empName = prep.empName;
+    var unitKerja = prep.unitKerja;
+    var namaBulanStr = prep.namaBulanStr;
+    var periodeStr = prep.periodeStr;
+    var items = prep.eligibleItems;
+    var employeeFolder = prepRes.employeeFolder;
+    var buktiDukungFolder = prepRes.buktiDukungFolder;
+    var pdfFolder = prepRes.pdfFolder;
 
-    // 5. Buat / Perbarui Spreadsheet Kipapp (Hanya saat batch terakhir atau non-batch mode)
-    if (isLastBatch) {
-      // Re-scan pdfCache untuk memastikan seluruh PDF terdaftar
-      var refreshedPdfCache = getFolderPdfCache(pdfFolder);
-      var tableRows = [];
-      var fullResults = [];
+    var lock = LockService.getScriptLock();
+    lock.tryLock(25000);
+    try {
+      // Inisialisasi cache folder Google Docs & PDF sekali saja untuk efisiensi tinggi
+      var folderDocCache = getFolderDocCache(buktiDukungFolder);
+      var pdfCache = getFolderPdfCache(pdfFolder);
 
-      for (var k = 0; k < items.length; k++) {
-        var itm = items[k];
-        var tTask = itm.kegiatan || 'Pelaksanaan Tugas';
-        if (isHitungSkorTask(tTask)) continue;
-        var itmRuang = (itm.ruangan && itm.ruangan !== '-' && itm.ruangan !== 'Area Umum' && itm.ruangan !== 'Umum') ? String(itm.ruangan).trim() : '';
-        var tUraian = itmRuang ? (itmRuang + " - " + tTask) : tTask;
-        var tKuantitas = itm.selesai !== undefined ? itm.selesai : (itm.target || 0);
-        var tNarasi = itmRuang
-          ? ("Terlaksananya " + convertVerbsToNouns(tTask) + " pada " + itmRuang + " sebanyak " + tKuantitas + " kali selama periode " + periodeStr + ".")
-          : formatRincianKegiatanNarrative(tTask, tKuantitas, periodeStr);
+      // Bersihkan file sisa HITUNG SKOR pada batch pertama jika ada
+      if (sIdx === 0) {
+        if (folderDocCache && folderDocCache.list) {
+          for (var f = 0; f < folderDocCache.list.length; f++) {
+            var docItem = folderDocCache.list[f];
+            if (docItem && docItem.name && isHitungSkorTask(docItem.name)) {
+              try {
+                docItem.file.setTrashed(true);
+                delete folderDocCache.byExactName[docItem.name];
+              } catch (eTr) {}
+            }
+          }
+        }
+        if (pdfCache && pdfCache.list) {
+          for (var p = 0; p < pdfCache.list.length; p++) {
+            var pdfFile = pdfCache.list[p];
+            if (pdfFile && pdfFile.getName && isHitungSkorTask(pdfFile.getName())) {
+              try {
+                pdfFile.setTrashed(true);
+                delete pdfCache.byName[pdfFile.getName()];
+              } catch (eTrPdf) {}
+            }
+          }
+        }
+      }
 
-        var dFile = findExistingDocFile(buktiDukungFolder, tTask, empName, namaBulanStr, selYear, folderDocCache, itm.ruangan);
-        var dUrl = dFile ? String(dFile.getUrl() || '').replace(/\\/g, '').trim() : '';
+      // 4. Pengelolaan Slice Batch
+      var bSize = isBatchMode ? Math.max(1, Number(batchSize) || 4) : items.length;
+      var eIdx = Math.min(items.length, sIdx + bSize);
+      var itemsToProcess = isBatchMode ? items.slice(sIdx, eIdx) : items;
+      var isLastBatch = (eIdx >= items.length);
 
-        var pName = (dFile ? sanitizeFileName(dFile.getName()) : sanitizeFileName(tUraian)) + ".pdf";
-        var pFile = refreshedPdfCache.byName ? refreshedPdfCache.byName[pName] : null;
-        var pUrl = pFile ? String(pFile.getUrl() || '').replace(/\\/g, '').trim() : '';
+      var processedResults = [];
+      var pdfErrors = [];
 
-        var formulaDoc = dUrl ? ('=HYPERLINK("' + dUrl + '"; "Buka Dokumen")') : '-';
-        var formulaPdf = (pUrl && pUrl !== '-') ? ('=HYPERLINK("' + pUrl + '"; "Buka PDF")') : '-';
+      // Proses konversi PDF untuk batch saat ini
+      for (var i = 0; i < itemsToProcess.length; i++) {
+        var item = itemsToProcess[i];
+        var globalIdx = sIdx + i;
+        var namaTugas = item.kegiatan || 'Pelaksanaan Tugas';
+        var itemRuangan = item.ruangan || '';
 
-        fullResults.push({
-          no: k + 1,
-          rincianKegiatan: tNarasi,
-          uraianKegiatan: tUraian,
-          ruangan: itmRuang,
+        if (isHitungSkorTask(namaTugas)) continue;
+
+        var matchingPhotos = item.matchingPhotos || [];
+        if (!matchingPhotos || matchingPhotos.length === 0) continue;
+        var kuantitas = item.selesai !== undefined ? item.selesai : (item.target || 0);
+        var hasRuang = Boolean(itemRuangan && String(itemRuangan).trim() && String(itemRuangan).trim() !== '-' && String(itemRuangan).trim() !== 'Area Umum' && String(itemRuangan).trim() !== 'Umum');
+        var itmRuangClean = hasRuang ? String(itemRuangan).trim() : '';
+        var rincianNarasi = hasRuang
+          ? ("Terlaksananya " + convertVerbsToNouns(namaTugas) + " pada " + itmRuangClean + " sebanyak " + kuantitas + " kali selama periode " + periodeStr + ".")
+          : formatRincianKegiatanNarrative(namaTugas, kuantitas, periodeStr);
+
+        var docFile = findExistingDocFile(buktiDukungFolder, namaTugas, empName, namaBulanStr, selYear, folderDocCache, itemRuangan);
+
+        // Jika file Doc belum ada, buat langsung
+        if (!docFile) {
+          try {
+            var docTitlePrefix = hasRuang ? (sanitizeFileName(itmRuangClean) + " - ") : "";
+            var docName = "Bukti Dukung - " + docTitlePrefix + sanitizeFileName(namaTugas) + " - " + cleanStr(empName) + " - " + namaBulanStr + " " + selYear;
+            var docObj = DocumentApp.create(docName);
+            buildGoogleDocContent(docObj, item, empName, periodeStr, matchingPhotos);
+            docObj.saveAndClose();
+
+            var expectedSig = buildDocSignature(item, periodeStr, matchingPhotos);
+            docFile = DriveApp.getFileById(docObj.getId());
+            try {
+              docFile.moveTo(buktiDukungFolder);
+            } catch (eMove) {
+              buktiDukungFolder.addFile(docFile);
+              try { DriveApp.getRootFolder().removeFile(docFile); } catch (eRem) {}
+            }
+            try { docFile.setDescription(expectedSig); } catch (eDescNew) {}
+
+            folderDocCache.byExactName[docName] = docFile;
+            folderDocCache.list.push({ file: docFile, name: docName, nameAlpha: getAlphaOnly(docName) });
+          } catch (eCreateDoc) {
+            pdfErrors.push("Gagal membuat Google Doc untuk " + namaTugas + ": " + eCreateDoc.message);
+            continue;
+          }
+        }
+
+        var docUrl = docFile.getUrl();
+        var cleanDocUrl = String(docUrl || '').replace(/\\/g, '').trim();
+        var pdfName = sanitizeFileName(docFile.getName()) + ".pdf";
+        var pdfUrl = '';
+
+        // Ekspor Google Docs ke PDF dengan Smart Caching (hanya ekspor jika belum ada atau doc lebih baru)
+        var existingPdf = pdfCache.byName ? pdfCache.byName[pdfName] : null;
+        var needsExport = true;
+
+        if (existingPdf) {
+          try {
+            var pdfUpdated = existingPdf.getLastUpdated().getTime();
+            var docUpdated = docFile.getLastUpdated().getTime();
+            if (pdfUpdated >= docUpdated) {
+              pdfUrl = existingPdf.getUrl();
+              needsExport = false;
+            } else {
+              try { existingPdf.setTrashed(true); } catch (eTrash) {}
+            }
+          } catch (eCheck) {
+            needsExport = true;
+          }
+        }
+
+        if (needsExport) {
+          try {
+            var pdfBlob = docFile.getAs('application/pdf');
+            pdfBlob.setName(pdfName);
+
+            var pdfFile = pdfFolder.createFile(pdfBlob);
+            pdfUrl = pdfFile.getUrl();
+            if (pdfCache.byName) {
+              pdfCache.byName[pdfName] = pdfFile;
+            }
+          } catch (ePdf) {
+            pdfErrors.push("Ekspor PDF untuk '" + namaTugas + "' gagal: " + ePdf.message);
+            pdfUrl = docUrl; // Fallback ke Doc URL jika PDF gagal
+          }
+        }
+
+        var cleanPdfUrl = String(pdfUrl || '').replace(/\\/g, '').trim();
+
+        processedResults.push({
+          no: globalIdx + 1,
+          rincianKegiatan: rincianNarasi,
+          uraianKegiatan: hasRuang ? (itmRuangClean + " - " + namaTugas) : namaTugas,
+          ruangan: itmRuangClean,
           satuan: "Kegiatan",
-          kuantitas: tKuantitas,
-          linkBuktiDukung: dUrl,
-          linkPdf: pUrl,
+          kuantitas: kuantitas,
+          linkBuktiDukung: cleanDocUrl,
+          linkPdf: cleanPdfUrl,
           tanggalPelaksanaan: periodeStr
         });
-
-        tableRows.push([
-          k + 1,
-          tNarasi,
-          tUraian,
-          "Kegiatan",
-          tKuantitas,
-          formulaDoc,
-          formulaPdf,
-          periodeStr
-        ]);
       }
 
-      processedResults = fullResults;
+      var kipappFileName = "Kipapp - " + sanitizeFileName(empName) + " - " + namaBulanStr + " " + selYear;
+      var kipappSs = null;
 
-      var existingSheets = employeeFolder.getFilesByName(kipappFileName);
-      if (existingSheets.hasNext()) {
-        var ssFile = existingSheets.next();
-        kipappSs = SpreadsheetApp.openById(ssFile.getId());
-      } else {
-        kipappSs = SpreadsheetApp.create(kipappFileName);
-        var newSsFile = DriveApp.getFileById(kipappSs.getId());
-        try {
-          newSsFile.moveTo(employeeFolder);
-        } catch (eMoveSs) {
-          employeeFolder.addFile(newSsFile);
-          try { DriveApp.getRootFolder().removeFile(newSsFile); } catch (eRemSs) {}
+      // 5. Buat / Perbarui Spreadsheet Kipapp (Hanya saat batch terakhir atau non-batch mode)
+      if (isLastBatch) {
+        var tableRows = [];
+        var fullResults = [];
+
+        for (var k = 0; k < items.length; k++) {
+          var itm = items[k];
+          var tTask = itm.kegiatan || 'Pelaksanaan Tugas';
+          if (isHitungSkorTask(tTask)) continue;
+          var itmRuang = (itm.ruangan && itm.ruangan !== '-' && itm.ruangan !== 'Area Umum' && itm.ruangan !== 'Umum') ? String(itm.ruangan).trim() : '';
+          var tUraian = itmRuang ? (itmRuang + " - " + tTask) : tTask;
+          var tKuantitas = itm.selesai !== undefined ? itm.selesai : (itm.target || 0);
+          var tNarasi = itmRuang
+            ? ("Terlaksananya " + convertVerbsToNouns(tTask) + " pada " + itmRuang + " sebanyak " + tKuantitas + " kali selama periode " + periodeStr + ".")
+            : formatRincianKegiatanNarrative(tTask, tKuantitas, periodeStr);
+
+          var dFile = findExistingDocFile(buktiDukungFolder, tTask, empName, namaBulanStr, selYear, folderDocCache, itm.ruangan);
+          var dUrl = dFile ? String(dFile.getUrl() || '').replace(/\\/g, '').trim() : '';
+
+          var pName = (dFile ? sanitizeFileName(dFile.getName()) : sanitizeFileName(tUraian)) + ".pdf";
+          var pFile = pdfCache.byName ? pdfCache.byName[pName] : null;
+          var pUrl = pFile ? String(pFile.getUrl() || '').replace(/\\/g, '').trim() : '';
+
+          var formulaDoc = dUrl ? ('=HYPERLINK("' + dUrl + '"; "Buka Dokumen")') : '-';
+          var formulaPdf = (pUrl && pUrl !== '-') ? ('=HYPERLINK("' + pUrl + '"; "Buka PDF")') : '-';
+
+          fullResults.push({
+            no: k + 1,
+            rincianKegiatan: tNarasi,
+            uraianKegiatan: tUraian,
+            ruangan: itmRuang,
+            satuan: "Kegiatan",
+            kuantitas: tKuantitas,
+            linkBuktiDukung: dUrl,
+            linkPdf: pUrl,
+            tanggalPelaksanaan: periodeStr
+          });
+
+          tableRows.push([
+            k + 1,
+            tNarasi,
+            tUraian,
+            "Kegiatan",
+            tKuantitas,
+            formulaDoc,
+            formulaPdf,
+            periodeStr
+          ]);
         }
-        try {
-          newSsFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-        } catch (eSsShare) {}
-      }
 
-      try {
-        kipappSs.setSpreadsheetLocale('id_ID');
-      } catch (eLoc) {}
+        processedResults = fullResults;
 
-      var kipappSheet = kipappSs.getSheets()[0];
-      kipappSheet.setName("Kipapp " + namaBulanStr + " " + selYear);
-      kipappSheet.clear();
-
-      // Judul & Metadata
-      kipappSheet.getRange(1, 1).setValue("REKAPITULASI BUKTI DUKUNG DAN KIPAPP PEGAWAI").setFontSize(13).setFontWeight("bold");
-      kipappSheet.getRange(2, 1).setValue("BADAN PUSAT STATISTIK PROVINSI KALIMANTAN BARAT").setFontSize(11).setFontWeight("bold").setFontColor("#1e40af");
-      kipappSheet.getRange(3, 1).setValue("Nama Pegawai: " + empName + " | Unit Kerja: " + unitKerja + " | Periode: " + periodeStr).setFontSize(10).setFontStyle("italic").setFontColor("#475569");
-
-      // Header Kolom (Baris 5)
-      var headers = [
-        "No",
-        "Rincian Kegiatan",
-        "Uraian Kegiatan",
-        "Satuan",
-        "Kuantitas",
-        "Link Bukti Dukung (Google Docs)",
-        "Link PDF",
-        "Tanggal Pelaksanaan"
-      ];
-
-      kipappSheet.getRange(5, 1, 1, headers.length)
-        .setValues([headers])
-        .setBackground("#1e40af")
-        .setFontColor("#ffffff")
-        .setFontWeight("bold")
-        .setHorizontalAlignment("center")
-        .setVerticalAlignment("middle");
-
-      kipappSheet.setRowHeight(5, 30);
-      kipappSheet.setFrozenRows(5);
-
-      // Isi Baris Data
-      if (tableRows.length > 0) {
-        var dataRange = kipappSheet.getRange(6, 1, tableRows.length, headers.length);
-        dataRange.setValues(tableRows);
-        dataRange.setVerticalAlignment("middle");
-        dataRange.setFontSize(10);
-
-        // Format Lebar Kolom
-        kipappSheet.setColumnWidth(1, 45);   // No
-        kipappSheet.setColumnWidth(2, 360);  // Rincian Kegiatan
-        kipappSheet.setColumnWidth(3, 280);  // Uraian Kegiatan
-        kipappSheet.setColumnWidth(4, 85);   // Satuan
-        kipappSheet.setColumnWidth(5, 85);   // Kuantitas
-        kipappSheet.setColumnWidth(6, 210);  // Link Bukti Dukung
-        kipappSheet.setColumnWidth(7, 130);  // Link PDF
-        kipappSheet.setColumnWidth(8, 160);  // Tanggal Pelaksanaan
-
-        // Perataan Kolom
-        kipappSheet.getRange(6, 1, tableRows.length, 1).setHorizontalAlignment("center");
-        kipappSheet.getRange(6, 2, tableRows.length, 2).setWrap(true).setHorizontalAlignment("left");
-        kipappSheet.getRange(6, 4, tableRows.length, 5).setHorizontalAlignment("center");
-
-        // Border dan Baris Selang-Seling
-        for (var r = 0; r < tableRows.length; r++) {
-          kipappSheet.setRowHeight(6 + r, 26);
-          if (r % 2 === 1) {
-            kipappSheet.getRange(6 + r, 1, 1, headers.length).setBackground("#f8fafc");
+        var existingSheets = employeeFolder.getFilesByName(kipappFileName);
+        if (existingSheets.hasNext()) {
+          var ssFile = existingSheets.next();
+          kipappSs = SpreadsheetApp.openById(ssFile.getId());
+        } else {
+          kipappSs = SpreadsheetApp.create(kipappFileName);
+          var newSsFile = DriveApp.getFileById(kipappSs.getId());
+          try {
+            newSsFile.moveTo(employeeFolder);
+          } catch (eMoveSs) {
+            employeeFolder.addFile(newSsFile);
+            try { DriveApp.getRootFolder().removeFile(newSsFile); } catch (eRemSs) {}
           }
+          try {
+            newSsFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+          } catch (eSsShare) {}
         }
-        dataRange.setBorder(true, true, true, true, true, true, "#cbd5e1", SpreadsheetApp.BorderStyle.SOLID);
+
+        try {
+          kipappSs.setSpreadsheetLocale('id_ID');
+        } catch (eLoc) {}
+
+        var kipappSheet = kipappSs.getSheets()[0];
+        kipappSheet.setName("Kipapp " + namaBulanStr + " " + selYear);
+        kipappSheet.clear();
+
+        // Judul & Metadata
+        kipappSheet.getRange(1, 1).setValue("REKAPITULASI BUKTI DUKUNG DAN KIPAPP PEGAWAI").setFontSize(13).setFontWeight("bold");
+        kipappSheet.getRange(2, 1).setValue("BADAN PUSAT STATISTIK PROVINSI KALIMANTAN BARAT").setFontSize(11).setFontWeight("bold").setFontColor("#1e40af");
+        kipappSheet.getRange(3, 1).setValue("Nama Pegawai: " + empName + " | Unit Kerja: " + unitKerja + " | Periode: " + periodeStr).setFontSize(10).setFontStyle("italic").setFontColor("#475569");
+
+        // Header Kolom (Baris 5)
+        var headers = [
+          "No",
+          "Rincian Kegiatan",
+          "Uraian Kegiatan",
+          "Satuan",
+          "Kuantitas",
+          "Link Bukti Dukung (Google Docs)",
+          "Link PDF",
+          "Tanggal Pelaksanaan"
+        ];
+
+        kipappSheet.getRange(5, 1, 1, headers.length)
+          .setValues([headers])
+          .setBackground("#1e40af")
+          .setFontColor("#ffffff")
+          .setFontWeight("bold")
+          .setHorizontalAlignment("center")
+          .setVerticalAlignment("middle");
+
+        kipappSheet.setRowHeight(5, 30);
+        kipappSheet.setFrozenRows(5);
+
+        // Isi Baris Data dengan operasi batch (tanpa loop pemanggilan API per baris)
+        if (tableRows.length > 0) {
+          var dataRange = kipappSheet.getRange(6, 1, tableRows.length, headers.length);
+          dataRange.setValues(tableRows);
+          dataRange.setVerticalAlignment("middle");
+          dataRange.setFontSize(10);
+
+          // Format Lebar Kolom
+          kipappSheet.setColumnWidth(1, 45);   // No
+          kipappSheet.setColumnWidth(2, 360);  // Rincian Kegiatan
+          kipappSheet.setColumnWidth(3, 280);  // Uraian Kegiatan
+          kipappSheet.setColumnWidth(4, 85);   // Satuan
+          kipappSheet.setColumnWidth(5, 85);   // Kuantitas
+          kipappSheet.setColumnWidth(6, 210);  // Link Bukti Dukung
+          kipappSheet.setColumnWidth(7, 130);  // Link PDF
+          kipappSheet.setColumnWidth(8, 160);  // Tanggal Pelaksanaan
+
+          // Perataan Kolom
+          kipappSheet.getRange(6, 1, tableRows.length, 1).setHorizontalAlignment("center");
+          kipappSheet.getRange(6, 2, tableRows.length, 2).setWrap(true).setHorizontalAlignment("left");
+          kipappSheet.getRange(6, 4, tableRows.length, 5).setHorizontalAlignment("center");
+
+          // Batch Row Height & Alternating Background Color
+          try {
+            kipappSheet.setRowHeights(6, tableRows.length, 26);
+          } catch (eRh) {
+            for (var r = 0; r < tableRows.length; r++) {
+              kipappSheet.setRowHeight(6 + r, 26);
+            }
+          }
+
+          var bgMatrix = [];
+          for (var rBg = 0; rBg < tableRows.length; rBg++) {
+            var rowColor = (rBg % 2 === 1) ? "#f8fafc" : "#ffffff";
+            var bgRow = [];
+            for (var cBg = 0; cBg < headers.length; cBg++) {
+              bgRow.push(rowColor);
+            }
+            bgMatrix.push(bgRow);
+          }
+          dataRange.setBackgrounds(bgMatrix);
+          dataRange.setBorder(true, true, true, true, true, true, "#cbd5e1", SpreadsheetApp.BorderStyle.SOLID);
+        }
+
+        SpreadsheetApp.flush();
       }
 
-      SpreadsheetApp.flush();
+      var cleanKipappUrl = kipappSs ? String(kipappSs.getUrl() || '').replace(/\\/g, '').trim() : '';
+
+      return {
+        success: true,
+        message: isBatchMode
+          ? (isLastBatch ? "Seluruh berkas PDF dan Google Sheets Kipapp selesai dibuat!" : ("Berhasil mengekspor PDF " + (sIdx + 1) + "–" + eIdx + " dari " + items.length + " kegiatan."))
+          : "Berkas Google Sheets Kipapp dan seluruh file PDF berhasil dibuat/diperbarui di Google Drive!",
+        data: {
+          namaPegawai: empName,
+          periodeStr: periodeStr,
+          kipappName: kipappFileName,
+          kipappUrl: cleanKipappUrl,
+          folderPdfUrl: prep.folderPdfUrl || String(pdfFolder.getUrl() || '').replace(/\\/g, '').trim(),
+          folderBuktiDukungUrl: prep.folderBuktiDukungUrl,
+          folderPegawaiUrl: prep.folderPegawaiUrl,
+          totalItems: items.length,
+          startIndex: sIdx,
+          processedCount: eIdx,
+          isComplete: isLastBatch,
+          nextIndex: isLastBatch ? null : eIdx,
+          totalKegiatan: processedResults.length,
+          items: processedResults,
+          errors: pdfErrors
+        }
+      };
+    } finally {
+      try { lock.releaseLock(); } catch (eLock) {}
     }
-
-    var cleanKipappUrl = kipappSs ? String(kipappSs.getUrl() || '').replace(/\\/g, '').trim() : '';
-    var cleanPdfFolderUrl = String(pdfFolder.getUrl() || '').replace(/\\/g, '').trim();
-    var cleanDocFolderUrl = String(buktiDukungFolder.getUrl() || '').replace(/\\/g, '').trim();
-    var cleanEmpFolderUrl = String(employeeFolder.getUrl() || '').replace(/\\/g, '').trim();
-
-    return {
-      success: true,
-      message: isBatchMode
-        ? (isLastBatch ? "Seluruh berkas PDF dan Google Sheets Kipapp selesai dibuat!" : ("Berhasil mengekspor PDF " + (sIdx + 1) + "–" + eIdx + " dari " + items.length + " kegiatan."))
-        : "Berkas Google Sheets Kipapp dan seluruh file PDF berhasil dibuat/diperbarui di Google Drive!",
-      data: {
-        namaPegawai: empName,
-        periodeStr: periodeStr,
-        kipappName: kipappFileName,
-        kipappUrl: cleanKipappUrl,
-        folderPdfUrl: cleanPdfFolderUrl,
-        folderBuktiDukungUrl: cleanDocFolderUrl,
-        folderPegawaiUrl: cleanEmpFolderUrl,
-        totalItems: items.length,
-        startIndex: sIdx,
-        processedCount: eIdx,
-        isComplete: isLastBatch,
-        nextIndex: isLastBatch ? null : eIdx,
-        totalKegiatan: processedResults.length,
-        items: processedResults,
-        errors: pdfErrors
-      }
-    };
 
   } catch (err) {
     return {
@@ -3318,6 +3560,9 @@ function setupInspeksiMutuSheet(ss) {
 
 function getInspeksiMutuData(token, bulan, tahun, unit) {
   try {
+    const session = getSessionUser(token);
+    if (!session) return { success: false, message: "Sesi telah berakhir. Silakan login kembali." };
+
     const ss = getDb();
     if (!ss) return { success: false, message: "Spreadsheet tidak ditemukan." };
 
@@ -3395,22 +3640,29 @@ function saveInspeksiMutu(token, payload) {
     const statusRekomendasi = data.statusRekomendasi || data.tindakLanjut || (avg >= 4.0 ? 'Sesuai Standar' : (avg >= 3.0 ? 'Perlu Perbaikan Ringan' : 'Perlu Tindakan Korektif'));
     const inspektor = session.namaPegawai || session.username || 'Supervisor';
 
-    sh.appendRow([
-      now,
-      tanggal,
-      bulan,
-      tahun,
-      unit,
-      pegawaiArea,
-      skor1,
-      skor2,
-      skor3,
-      skor4,
-      avg,
-      catatan,
-      statusRekomendasi,
-      inspektor
-    ]);
+    const lock = LockService.getScriptLock();
+    lock.tryLock(10000);
+    try {
+      sh.appendRow([
+        now,
+        tanggal,
+        bulan,
+        tahun,
+        unit,
+        pegawaiArea,
+        skor1,
+        skor2,
+        skor3,
+        skor4,
+        avg,
+        catatan,
+        statusRekomendasi,
+        inspektor
+      ]);
+      SpreadsheetApp.flush();
+    } finally {
+      try { lock.releaseLock(); } catch (eLock) {}
+    }
 
     clearScriptCacheKeys([
       "cache_spv_dash_" + bulan + "_" + tahun,
@@ -3660,9 +3912,6 @@ function updateMonitoringStatus(token, rowIndex, colIndex, newStatus, dayNum, mo
     if (!sheet) {
       sheet = findEmployeeSheet(ss, session.namaSheet, session.namaPegawai, session.username);
     }
-    if (!sheet) {
-      return { success: false, message: "Sheet data pegawai tidak ditemukan." };
-    }
 
     const rIdx = Number(rowIndex);
     const cIdx = Number(colIndex);
@@ -3686,13 +3935,104 @@ function updateMonitoringStatus(token, rowIndex, colIndex, newStatus, dayNum, mo
       (targetYear === currentYear && targetMonth < currentMonth) ||
       (targetYear === currentYear && targetMonth === currentMonth && targetDay < currentDay)
     );
+    const isFutureDate = (
+      targetYear > currentYear ||
+      (targetYear === currentYear && targetMonth > currentMonth) ||
+      (targetYear === currentYear && targetMonth === currentMonth && targetDay > currentDay)
+    );
+
+    if (isFutureDate && !isManager) {
+      return {
+        success: false,
+        message: "Checklist untuk tanggal mendatang (" + targetDay + "/" + targetMonth + "/" + targetYear + ") belum dapat diisi."
+      };
+    }
+
+    const valToSet = (newStatus === true || newStatus === '1' || newStatus === 1 || String(newStatus).toUpperCase() === 'TRUE') ? true : false;
+
+    // Jika petugas keamanan menggunakan defaultTasks (baris 101..110) tanpa sheet personal terpisah
+    if (!sheet && (session.jenis === 'KEAMANAN KANTOR' || session.unit === 'Keamanan')) {
+      const defaultSecTasks = {
+        101: { ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Mengatur lalu lintas dan membantu menyeberangkan karyawan ke kantor' },
+        102: { ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Mengatur dan mengarahkan parkiran kendaraan roda-4' },
+        103: { ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Menyambut dan membukakan pintu kendaraan pimpinan' },
+        104: { ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Merapikan susunan kendaraan roda 2 di parkiran samping dan belakang' },
+        105: { ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Patroli keamanan gedung, aset dan karyawan kantor secara berkala setiap 2 jam dan memeriksa area kantor melalui CCTV' },
+        106: { ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Mengawasi keluar masuk orang, barang dan kendaraan, mendokumentasikan dan melaporkan hal mencurigakan' },
+        107: { ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Menyambut tamu, memeriksa identitas dan mengarahkan tamu ke front office/ruang tunggu' },
+        108: { ruangan: 'MALAM', kegiatan: 'Patroli keamanan gedung secara berkala dan memeriksa area kantor melalui CCTV' },
+        109: { ruangan: 'MALAM', kegiatan: 'Memastikan pintu, jendela, dan ruangan penting terkunci dengan baik' },
+        110: { ruangan: 'MALAM', kegiatan: 'Mencegah potensi bahaya seperti kebakaran atau pencurian' }
+      };
+      const defTask = defaultSecTasks[rIdx];
+      if (!defTask) {
+        return { success: false, message: "Sheet data pegawai tidak ditemukan." };
+      }
+
+      const shBukti = setupBuktiDukungSheet(ss);
+      const taskKey = generateTaskKey(targetYear, targetMonth, targetDay, session.username || session.namaPegawai, defTask.ruangan, defTask.kegiatan);
+      const lock = LockService.getScriptLock();
+      lock.tryLock(10000);
+      try {
+        const bVals = shBukti.getDataRange().getValues();
+        let exIdx = -1;
+        for (let r = 1; r < bVals.length; r++) {
+          if (String(bVals[r][0] || '').trim() === taskKey) {
+            exIdx = r + 1;
+            break;
+          }
+        }
+        if (exIdx > 0) {
+          const curChecked = (bVals[exIdx - 1][12] === true || bVals[exIdx - 1][12] === 1 || String(bVals[exIdx - 1][12]).toUpperCase() === 'TRUE');
+          if (isPastDate && curChecked && !isManager) {
+            return {
+              success: false,
+              message: "Data tanggal lampau (" + targetDay + "/" + targetMonth + "/" + targetYear + ") yang telah selesai tidak dapat diubah kembali."
+            };
+          }
+          shBukti.getRange(exIdx, 2).setValue(now);
+          shBukti.getRange(exIdx, 13).setValue(valToSet);
+        } else {
+          const NAMA_BULAN = ['', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+          shBukti.appendRow([
+            taskKey, now, targetYear, targetMonth, NAMA_BULAN[targetMonth] || ('Bulan_' + targetMonth),
+            targetDay, Utilities.formatDate(now, "GMT+7", "HH:mm:ss") + " WIB", 'Keamanan',
+            session.namaPegawai, session.username, defTask.ruangan, defTask.kegiatan,
+            valToSet, false, '', '', false, '', '', '', '', '', ''
+          ]);
+        }
+        SpreadsheetApp.flush();
+      } finally {
+        try { lock.releaseLock(); } catch (eLock) {}
+      }
+
+      clearScriptCacheKeys([
+        "cache_spv_dash_" + targetMonth + "_" + targetYear,
+        "cache_rekap_terpadu_" + targetMonth + "_" + targetYear,
+        "cache_gen_prep_" + getAlphaOnly(session.username || session.namaPegawai) + "_" + targetMonth + "_" + targetYear
+      ]);
+      resetMemoryCache();
+
+      return {
+        success: true,
+        message: valToSet ? "Checklist berhasil ditandai selesai." : "Checklist berhasil dibatalkan.",
+        newStatus: valToSet,
+        rowIndex: rIdx,
+        colIndex: cIdx,
+        isToday: isToday
+      };
+    }
+
+    if (!sheet) {
+      return { success: false, message: "Sheet data pegawai tidak ditemukan." };
+    }
 
     const cellRange = sheet.getRange(rIdx, cIdx);
     const rawVal = cellRange.getValue();
     const currentValUpper = String(rawVal || '').toUpperCase().trim();
     const isCurrentlyChecked = (rawVal === true || rawVal === 1 || rawVal === '1' || currentValUpper === 'TRUE' || currentValUpper === 'V');
 
-    // Validasi aturan bisnis: Tanggal lampau yang sudah TRUE tidak boleh diubah kecuali oleh Admin
+    // Validasi aturan bisnis: Tanggal lampau yang sudah TRUE tidak boleh diubah kecuali oleh Admin / Pengawas
     if (isPastDate && isCurrentlyChecked && !isManager) {
       return {
         success: false,
@@ -3700,11 +4040,17 @@ function updateMonitoringStatus(token, rowIndex, colIndex, newStatus, dayNum, mo
       };
     }
 
-    // Tentukan nilai baru yang akan disimpan ke cell spreadsheet
-    const valToSet = (newStatus === true || newStatus === '1' || newStatus === 1 || String(newStatus).toUpperCase() === 'TRUE') ? true : false;
-
     cellRange.setValue(valToSet);
     SpreadsheetApp.flush();
+
+    // Hapus cache agar perubahan langsung terlihat di Dashboard, Monitoring, dan Rekap
+    clearScriptCacheKeys([
+      "cache_m_" + sheet.getName() + "_" + targetMonth + "_" + targetYear,
+      "cache_spv_dash_" + targetMonth + "_" + targetYear,
+      "cache_rekap_terpadu_" + targetMonth + "_" + targetYear,
+      "cache_gen_prep_" + getAlphaOnly(session.username || session.namaPegawai) + "_" + targetMonth + "_" + targetYear
+    ]);
+    resetMemoryCache();
 
     return {
       success: true,
@@ -4412,14 +4758,20 @@ function getJadwalKeamanan(token, bulan, tahun) {
 
     const curYearNum = tahun ? Number(tahun) : new Date().getFullYear();
     const bMap = getBuktiDukungMap(ss, selectedMonth, curYearNum);
+    const hasPersonalSheet = Boolean(empSheet);
     taskItems.forEach(function(t) {
       t.dailyEvidence = {};
+      if (!t.dailyStatus) t.dailyStatus = {};
       schedCols.forEach(function(sc) {
         const d = sc.tanggal;
         const tKey = generateTaskKey(curYearNum, selectedMonth, d, session.username || session.namaPegawai, t.ruangan, t.kegiatan);
-        const fKey = [d, getAlphaOnly(session.namaPegawai || session.username), getAlphaOnly(t.ruangan), getAlphaOnly(t.kegiatan)].join('_');
-        const rec = bMap.map[tKey] || bMap.fallbackMap[fKey];
+        const fKey1 = [d, getAlphaOnly(session.namaPegawai || session.username), getAlphaOnly(t.ruangan), getAlphaOnly(t.kegiatan)].join('_');
+        const fKey2 = [d, getAlphaOnly(session.username || session.namaPegawai), getAlphaOnly(t.ruangan), getAlphaOnly(t.kegiatan)].join('_');
+        const rec = bMap.map[tKey] || bMap.fallbackMap[fKey1] || bMap.fallbackMap[fKey2];
         if (rec) {
+          if (!hasPersonalSheet) {
+            t.dailyStatus[d] = rec.statusPetugas ? '1' : '0';
+          }
           t.dailyEvidence[d] = {
             adaBukti: rec.adaBuktiDukung,
             fileId: rec.fileIdDrive,
@@ -4472,9 +4824,25 @@ function getJadwalKeamananInternal(ss, userObj, bulan, tahun) {
     const jadwalSheet = findJadwalSheet(ss);
     if (!jadwalSheet) return null;
 
-    const rawValues = jadwalSheet.getDataRange().getValues();
-    const displayValues = jadwalSheet.getDataRange().getDisplayValues();
-    const grid = parseJadwalGrid(rawValues, bulan);
+    const selectedMonth = bulan ? Number(bulan) : (new Date().getMonth() + 1);
+    const selectedYear = tahun ? Number(tahun) : new Date().getFullYear();
+
+    let rawValues = (typeof _cachedJadwalRawValues !== 'undefined' && _cachedJadwalRawValues) ? _cachedJadwalRawValues : null;
+    let displayValues = (typeof _cachedJadwalDispValues !== 'undefined' && _cachedJadwalDispValues) ? _cachedJadwalDispValues : null;
+    if (!rawValues || !displayValues) {
+      rawValues = jadwalSheet.getDataRange().getValues();
+      displayValues = jadwalSheet.getDataRange().getDisplayValues();
+      if (typeof _cachedJadwalRawValues !== 'undefined') _cachedJadwalRawValues = rawValues;
+      if (typeof _cachedJadwalDispValues !== 'undefined') _cachedJadwalDispValues = displayValues;
+    }
+
+    let grid = (typeof _cachedJadwalGrid !== 'undefined' && _cachedJadwalGrid[selectedMonth]) ? _cachedJadwalGrid[selectedMonth] : null;
+    if (!grid) {
+      grid = parseJadwalGrid(rawValues, selectedMonth);
+      if (typeof _cachedJadwalGrid !== 'undefined' && grid && !grid.error) {
+        _cachedJadwalGrid[selectedMonth] = grid;
+      }
+    }
     if (!grid || !grid.schedCols) return null;
 
     let employeeRowIdx = findEmployeeRowInJadwal(rawValues, userObj, 0);
@@ -4504,29 +4872,54 @@ function getJadwalKeamananInternal(ss, userObj, bulan, tahun) {
       };
     });
 
-    const defaultTasks = [
-      { row: 101, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Mengatur lalu lintas dan membantu menyeberangkan karyawan ke kantor' },
-      { row: 102, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Mengatur dan mengarahkan parkiran kendaraan roda-4' },
-      { row: 103, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Menyambut dan membukakan pintu kendaraan pimpinan' },
-      { row: 104, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Merapikan susunan kendaraan roda 2 di parkiran samping dan belakang' },
-      { row: 105, ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Patroli keamanan gedung, aset dan karyawan kantor secara berkala setiap 2 jam dan memeriksa area kantor melalui CCTV' },
-      { row: 106, ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Mengawasi keluar masuk orang, barang dan kendaraan, mendokumentasikan dan melaporkan hal mencurigakan' },
-      { row: 107, ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Menyambut tamu, memeriksa identitas dan mengarahkan tamu ke front office/ruang tunggu' },
-      { row: 108, ruangan: 'MALAM (23.00-07.30)', kegiatan: 'Patroli keamanan gedung secara berkala dan memeriksa area kantor melalui CCTV' },
-      { row: 109, ruangan: 'MALAM (23.00-07.30)', kegiatan: 'Memastikan pintu, jendela, dan ruangan penting terkunci dengan baik' },
-      { row: 110, ruangan: 'MALAM (23.00-07.30)', kegiatan: 'Mencegah potensi bahaya seperti kebakaran atau pencurian' }
-    ];
-
     const colMapping = {};
     grid.schedCols.forEach(sc => { colMapping[sc.tanggal] = sc.colIdx + 1; });
 
-    let finalTasks = defaultTasks;
+    let finalTasks = null;
     const empSheet = findEmployeeSheet(ss, userObj.namaSheet, userObj.namaPegawai, userObj.username);
     if (empSheet) {
-      const parsedTasks = readSheetMonitoring(empSheet, bulan, tahun);
+      const parsedTasks = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
       if (parsedTasks && parsedTasks.items && parsedTasks.items.length > 0) {
         finalTasks = parsedTasks.items;
       }
+    }
+
+    if (!finalTasks) {
+      const defaultTasks = [
+        { row: 101, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Mengatur lalu lintas dan membantu menyeberangkan karyawan ke kantor' },
+        { row: 102, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Mengatur dan mengarahkan parkiran kendaraan roda-4' },
+        { row: 103, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Menyambut dan membukakan pintu kendaraan pimpinan' },
+        { row: 104, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Merapikan susunan kendaraan roda 2 di parkiran samping dan belakang' },
+        { row: 105, ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Patroli keamanan gedung, aset dan karyawan kantor secara berkala setiap 2 jam dan memeriksa area kantor melalui CCTV' },
+        { row: 106, ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Mengawasi keluar masuk orang, barang dan kendaraan, mendokumentasikan dan melaporkan hal mencurigakan' },
+        { row: 107, ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Menyambut tamu, memeriksa identitas dan mengarahkan tamu ke front office/ruang tunggu' },
+        { row: 108, ruangan: 'MALAM (23.00-07.30)', kegiatan: 'Patroli keamanan gedung secara berkala dan memeriksa area kantor melalui CCTV' },
+        { row: 109, ruangan: 'MALAM (23.00-07.30)', kegiatan: 'Memastikan pintu, jendela, dan ruangan penting terkunci dengan baik' },
+        { row: 110, ruangan: 'MALAM (23.00-07.30)', kegiatan: 'Mencegah potensi bahaya seperti kebakaran atau pencurian' }
+      ];
+
+      const bMap = getBuktiDukungMap(ss, selectedMonth, selectedYear);
+      finalTasks = defaultTasks.map(t => {
+        const dailyStatus = {};
+        grid.schedCols.forEach(sc => {
+          const d = sc.tanggal;
+          const tKey = generateTaskKey(selectedYear, selectedMonth, d, userObj.username || userObj.namaPegawai, t.ruangan, t.kegiatan);
+          const fKey1 = [d, getAlphaOnly(userObj.namaPegawai || userObj.username), getAlphaOnly(t.ruangan), getAlphaOnly(t.kegiatan)].join('_');
+          const fKey2 = [d, getAlphaOnly(userObj.username || userObj.namaPegawai), getAlphaOnly(t.ruangan), getAlphaOnly(t.kegiatan)].join('_');
+          const rec = bMap.map[tKey] || bMap.fallbackMap[fKey1] || bMap.fallbackMap[fKey2];
+          if (rec) {
+            dailyStatus[d] = rec.statusPetugas ? '1' : '0';
+          }
+        });
+        return {
+          sheetRowIndex: t.row,
+          ruangan: t.ruangan,
+          jenis: 'Keamanan',
+          kegiatan: t.kegiatan,
+          dailyStatus: dailyStatus,
+          colMapping: colMapping
+        };
+      });
     }
 
     return {
@@ -4838,16 +5231,6 @@ function getSupervisorDashboardData(token, bulan, tahun) {
     const rekapPegawaiList = [];
     const dataTindakLanjut = [];
 
-    const jadwalSheet = findJadwalSheet(ss);
-    let securityGrid = null;
-    let secRawValues = [];
-    let secDispValues = [];
-    if (jadwalSheet) {
-      secRawValues = jadwalSheet.getDataRange().getValues();
-      secDispValues = jadwalSheet.getDataRange().getDisplayValues();
-      securityGrid = parseJadwalGrid(secRawValues, selectedMonth);
-    }
-
     const shiftSecuritySummary = {
       P: 0, S: 0, M: 0, O: 0,
       todayP: 0, todayS: 0, todayM: 0, todayO: 0,
@@ -4869,14 +5252,7 @@ function getSupervisorDashboardData(token, bulan, tahun) {
 
       if (empUnit === 'Keamanan') {
         const resK = getJadwalKeamananInternal(ss, emp, selectedMonth, selectedYear);
-        let tasksToUse = (resK && resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
-        const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username);
-        if (empSheet) {
-          const parsedSecSheet = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
-          if (parsedSecSheet && parsedSecSheet.items && parsedSecSheet.items.length > 0) {
-            tasksToUse = parsedSecSheet.items;
-          }
-        }
+        const tasksToUse = (resK && resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
 
         if (resK && resK.jadwal && resK.jadwal.length > 0) {
           resK.jadwal.forEach(j => {
@@ -5081,15 +5457,7 @@ function getIntegratedMonitoringData(token, bulan, tahun, filterUnit, filterPega
       if (empUnit === 'Keamanan') {
         const resK = getJadwalKeamananInternal(ss, emp, selectedMonth, selectedYear);
         if (resK && resK.jadwal && resK.jadwal.length > 0) {
-          // Kumpulkan task items: gunakan sheet pegawai jika tersedia, atau standar defaultTasks
-          let tasksToUse = (resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
-          const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username);
-          if (empSheet) {
-            const parsedSecSheet = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
-            if (parsedSecSheet && parsedSecSheet.items && parsedSecSheet.items.length > 0) {
-              tasksToUse = parsedSecSheet.items;
-            }
-          }
+          const tasksToUse = (resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
 
           resK.jadwal.forEach(j => {
             const d = j.tanggal;
@@ -5333,14 +5701,7 @@ function getIntegratedRekapMonitoring(token, bulan, tahun) {
       if (empUnit === 'Keamanan') {
         const resK = getJadwalKeamananInternal(ss, emp, selectedMonth, selectedYear);
         if (resK && resK.jadwal && resK.jadwal.length > 0) {
-          let tasksToUse = (resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
-          const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username);
-          if (empSheet) {
-            const parsedSecSheet = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
-            if (parsedSecSheet && parsedSecSheet.items && parsedSecSheet.items.length > 0) {
-              tasksToUse = parsedSecSheet.items;
-            }
-          }
+          const tasksToUse = (resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
 
           resK.jadwal.forEach(j => {
             const d = j.tanggal;
@@ -5527,9 +5888,11 @@ function getEmployeeDetailProgress(token, employeeIdentifier, bulan, tahun) {
       }
     }
 
-    const selectedMonth = bulan ? Number(bulan) : (new Date().getMonth() + 1);
-    const selectedYear = tahun ? Number(tahun) : new Date().getFullYear();
-    const todayDate = (new Date().getMonth() + 1 === selectedMonth) ? new Date().getDate() : 1;
+    const now = new Date();
+    const selectedMonth = bulan ? Number(bulan) : (now.getMonth() + 1);
+    const selectedYear = tahun ? Number(tahun) : now.getFullYear();
+    const isCurrentMonthYear = (now.getMonth() + 1 === selectedMonth && now.getFullYear() === selectedYear);
+    const todayDate = isCurrentMonthYear ? now.getDate() : 1;
 
     if (targetUser.unit === 'Keamanan') {
       const resK = getJadwalKeamananInternal(ss, targetUser, selectedMonth, selectedYear);
@@ -5537,28 +5900,40 @@ function getEmployeeDetailProgress(token, employeeIdentifier, bulan, tahun) {
 
       let todayShift = 'O';
       if (resK && resK.jadwal) {
-        const jToday = resK.jadwal.find(j => j.tanggal === todayDate);
-        if (jToday) todayShift = jToday.kodeShift;
+        let jTarget = resK.jadwal.find(j => j.tanggal === todayDate);
+        if ((!jTarget || jTarget.kodeShift === 'O') && !isCurrentMonthYear) {
+          jTarget = resK.jadwal.find(j => j.kodeShift !== 'O') || jTarget;
+        }
+        if (jTarget) todayShift = jTarget.kodeShift;
       }
 
-      const formattedTasks = allSecTasks.map(t => {
-        const rUpper = String(t.ruangan || '').toUpperCase();
-        let appliesToShift = false;
-        if (todayShift === 'P' && (rUpper.includes('PAGI') || rUpper.includes('JAM KERJA'))) appliesToShift = true;
-        else if ((todayShift === 'S' || todayShift === 'M') && rUpper.includes('MALAM')) appliesToShift = true;
-        else if (todayShift === 'S' && rUpper.includes('JAM KERJA')) appliesToShift = true;
+      const activeTasksForShift = (todayShift !== 'O')
+        ? allSecTasks.filter(t => isKeamananTaskForShift(t, todayShift))
+        : [];
+
+      const formattedTasks = activeTasksForShift.map(t => {
+        let isDone = false;
+        if (t.dailyStatus && t.dailyStatus[todayDate] !== undefined && t.dailyStatus[todayDate] !== null) {
+          const st = t.dailyStatus[todayDate];
+          isDone = (st === '1' || st === 1 || st === true);
+        } else {
+          const isPastOrToday = (selectedYear < now.getFullYear()) ||
+            (selectedYear === now.getFullYear() && selectedMonth < (now.getMonth() + 1)) ||
+            (selectedYear === now.getFullYear() && selectedMonth === (now.getMonth() + 1) && todayDate <= now.getDate());
+          isDone = isPastOrToday;
+        }
 
         return {
           item: t.kegiatan,
           ruangan: t.ruangan,
           periode: 'Shift ' + todayShift,
-          isDone: appliesToShift
+          isDone: isDone
         };
       });
 
       const totalTasks = formattedTasks.length;
       const doneTasks = formattedTasks.filter(t => t.isDone).length;
-      const pct = (totalTasks > 0 && !isNaN(totalTasks)) ? Math.round((doneTasks / totalTasks) * 100) : 0;
+      const pct = (totalTasks > 0 && !isNaN(totalTasks)) ? Math.round((doneTasks / totalTasks) * 100) : (todayShift === 'O' ? 100 : 0);
 
       return {
         success: true,
@@ -5752,14 +6127,7 @@ function getExportLaporanData(token, tipe, bulan, tahun, targetUsername) {
 
         if (empUnit === 'Keamanan') {
           const resK = getJadwalKeamananInternal(ss, emp, selectedMonth, selectedYear);
-          let tasksToUse = (resK && resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
-          const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username);
-          if (empSheet) {
-            const parsedSecSheet = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
-            if (parsedSecSheet && parsedSecSheet.items && parsedSecSheet.items.length > 0) {
-              tasksToUse = parsedSecSheet.items;
-            }
-          }
+          const tasksToUse = (resK && resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
 
           if (resK && resK.jadwal) {
             resK.jadwal.forEach(j => {
@@ -5861,14 +6229,7 @@ function getExportLaporanData(token, tipe, bulan, tahun, targetUsername) {
 
       if (empUnit === 'Keamanan') {
         const resK = getJadwalKeamananInternal(ss, targetUser, selectedMonth, selectedYear);
-        let tasksToUse = (resK && resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
-        const empSheet = findEmployeeSheet(ss, targetUser.namaSheet, targetUser.namaPegawai, targetUser.username);
-        if (empSheet) {
-          const parsedSecSheet = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
-          if (parsedSecSheet && parsedSecSheet.items && parsedSecSheet.items.length > 0) {
-            tasksToUse = parsedSecSheet.items;
-          }
-        }
+        const tasksToUse = (resK && resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
 
         if (resK && resK.jadwal) {
           jadwalSatpam = resK.jadwal;
@@ -6044,89 +6405,102 @@ function supervisorToggleStaffTaskCheck(token, payload) {
       }
     }
 
-    // 2. Simpan / Perbarui statusPetugas di sheet ValidasiDanBuktiDukung
+    // 2. Simpan / Perbarui statusPetugas di sheet ValidasiDanBuktiDukung (dengan proteksi LockService)
     const sh = setupBuktiDukungSheet(ss);
     const taskKey = payload.taskKey || generateTaskKey(yearNum, monthNum, dayNum, targetUsername || targetNamaPegawai, ruangan, namaTugas);
-    const values = sh.getDataRange().getValues();
-    let existingRowIdx = -1;
+    const now = new Date();
+    const supervisorName = session.namaPegawai || session.username || 'Pengawas';
 
-    for (let r = 1; r < values.length; r++) {
-      if (String(values[r][0] || '').trim() === taskKey) {
-        existingRowIdx = r + 1;
-        break;
-      }
-    }
-
-    if (existingRowIdx === -1 && (targetNamaPegawai || targetUsername) && namaTugas) {
-      const targetUserAlpha = getAlphaOnly(targetUsername);
-      const targetNamaAlpha = getAlphaOnly(targetNamaPegawai);
-      const targetTugasAlpha = getAlphaOnly(namaTugas);
+    const lock = LockService.getScriptLock();
+    lock.tryLock(15000);
+    try {
+      const values = sh.getDataRange().getValues();
+      let existingRowIdx = -1;
 
       for (let r = 1; r < values.length; r++) {
-        const row = values[r];
-        const rYear = Number(row[2] || 0);
-        const rMonth = Number(row[3] || 0);
-        const rDay = Number(row[5] || 0);
-        const rUserVal = String(row[9] || '').trim();
-        const rNamaVal = String(row[8] || '').trim();
-        const rUserAlpha = getAlphaOnly(rUserVal);
-        const rNamaAlpha = getAlphaOnly(rNamaVal);
-        const rTugas = getAlphaOnly(String(row[11] || ''));
-
-        const isUserMatch = (
-          (targetUserAlpha && (rUserAlpha === targetUserAlpha || rNamaAlpha === targetUserAlpha || isUserAliasMatch(rUserAlpha, targetUserAlpha))) ||
-          (targetNamaAlpha && (rUserAlpha === targetNamaAlpha || rNamaAlpha === targetNamaAlpha || isUserAliasMatch(rNamaAlpha, targetNamaAlpha)))
-        );
-
-        if (rDay === dayNum && (!rMonth || rMonth === monthNum) && (!rYear || rYear === yearNum) && isUserMatch && rTugas === targetTugasAlpha) {
+        if (String(values[r][0] || '').trim() === taskKey) {
           existingRowIdx = r + 1;
           break;
         }
       }
-    }
 
-    const now = new Date();
-    const supervisorName = session.namaPegawai || session.username || 'Pengawas';
+      if (existingRowIdx === -1 && (targetNamaPegawai || targetUsername) && namaTugas) {
+        const targetUserAlpha = getAlphaOnly(targetUsername);
+        const targetNamaAlpha = getAlphaOnly(targetNamaPegawai);
+        const targetTugasAlpha = getAlphaOnly(namaTugas);
+        const targetRuangAlpha = getAlphaOnly(ruangan);
 
-    if (existingRowIdx > 0) {
-      sh.getRange(existingRowIdx, 2).setValue(now); // Timestamp
-      sh.getRange(existingRowIdx, 13).setValue(newStatus); // StatusPetugas
-      if (!values[existingRowIdx - 1][14] && newStatus) {
-        sh.getRange(existingRowIdx, 23).setValue('Diceklist oleh Pengawas (' + supervisorName + ')');
+        for (let r = 1; r < values.length; r++) {
+          const row = values[r];
+          const rYear = Number(row[2] || 0);
+          const rMonth = Number(row[3] || 0);
+          const rDay = Number(row[5] || 0);
+          const rUserVal = String(row[9] || '').trim();
+          const rNamaVal = String(row[8] || '').trim();
+          const rUserAlpha = getAlphaOnly(rUserVal);
+          const rNamaAlpha = getAlphaOnly(rNamaVal);
+          const rRuangAlpha = getAlphaOnly(String(row[10] || ''));
+          const rTugas = getAlphaOnly(String(row[11] || ''));
+
+          const isUserMatch = (
+            (targetUserAlpha && (rUserAlpha === targetUserAlpha || rNamaAlpha === targetUserAlpha || isUserAliasMatch(rUserAlpha, targetUserAlpha))) ||
+            (targetNamaAlpha && (rUserAlpha === targetNamaAlpha || rNamaAlpha === targetNamaAlpha || isUserAliasMatch(rNamaAlpha, targetNamaAlpha)))
+          );
+          const isRuangMatch = (!targetRuangAlpha || !rRuangAlpha || rRuangAlpha === targetRuangAlpha);
+
+          if (rDay === dayNum && (!rMonth || rMonth === monthNum) && (!rYear || rYear === yearNum) && isUserMatch && isRuangMatch && rTugas === targetTugasAlpha) {
+            existingRowIdx = r + 1;
+            break;
+          }
+        }
       }
-    } else {
-      const NAMA_BULAN = ['', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
-      const newRow = [
-        taskKey,
-        now,
-        yearNum,
-        monthNum,
-        NAMA_BULAN[monthNum] || ('Bulan_' + monthNum),
-        dayNum,
-        Utilities.formatDate(now, "GMT+7", "HH:mm:ss") + " WIB",
-        unitKerja,
-        targetNamaPegawai,
-        targetUsername,
-        ruangan,
-        namaTugas,
-        newStatus, // StatusPetugas
-        false,     // StatusPengawas
-        '',        // NamaPengawas
-        '',        // WaktuValidasiPengawas
-        false,     // AdaBuktiDukung
-        '', '', '', '', '',
-        'Checklist diisi oleh Pengawas (' + supervisorName + ')'
-      ];
-      sh.appendRow(newRow);
-    }
 
-    SpreadsheetApp.flush();
+      if (existingRowIdx > 0) {
+        const rowToUpdate = values[existingRowIdx - 1].slice();
+        while (rowToUpdate.length < 23) rowToUpdate.push('');
+        rowToUpdate[1] = now; // Timestamp
+        rowToUpdate[12] = newStatus; // StatusPetugas
+        if (!rowToUpdate[14] && newStatus) {
+          rowToUpdate[22] = 'Diceklist oleh Pengawas (' + supervisorName + ')';
+        }
+        sh.getRange(existingRowIdx, 1, 1, 23).setValues([rowToUpdate.slice(0, 23)]);
+      } else {
+        const NAMA_BULAN = ['', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+        const newRow = [
+          taskKey,
+          now,
+          yearNum,
+          monthNum,
+          NAMA_BULAN[monthNum] || ('Bulan_' + monthNum),
+          dayNum,
+          Utilities.formatDate(now, "GMT+7", "HH:mm:ss") + " WIB",
+          unitKerja,
+          targetNamaPegawai,
+          targetUsername,
+          ruangan,
+          namaTugas,
+          newStatus, // StatusPetugas
+          false,     // StatusPengawas
+          '',        // NamaPengawas
+          '',        // WaktuValidasiPengawas
+          false,     // AdaBuktiDukung
+          '', '', '', '', '',
+          'Checklist diisi oleh Pengawas (' + supervisorName + ')'
+        ];
+        sh.appendRow(newRow);
+      }
+
+      SpreadsheetApp.flush();
+    } finally {
+      try { lock.releaseLock(); } catch (eLock) {}
+    }
 
     // Invalidate script caches
     clearScriptCacheKeys([
       "cache_spv_dash_" + monthNum + "_" + yearNum,
       "cache_rekap_terpadu_" + monthNum + "_" + yearNum,
-      empSheet ? ("cache_m_" + empSheet.getName() + "_" + monthNum + "_" + yearNum) : null
+      empSheet ? ("cache_m_" + empSheet.getName() + "_" + monthNum + "_" + yearNum) : null,
+      "cache_gen_prep_" + getAlphaOnly(targetUsername || targetNamaPegawai) + "_" + monthNum + "_" + yearNum
     ]);
     resetMemoryCache();
 
@@ -6161,8 +6535,7 @@ function doGet(e) {
   if (e && e.parameter && e.parameter.action) {
     return handleApiRequest(e.parameter);
   }
-  const template = HtmlService.createTemplateFromFile('Index');
-  return template.evaluate()
+  return HtmlService.createHtmlOutputFromFile('Index')
     .setTitle('Sistem Monitoring Pelayanan, Keamanan & Kebersihan (SIMPEL-KU)')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);

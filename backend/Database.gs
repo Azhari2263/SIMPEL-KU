@@ -30,6 +30,7 @@ var _cachedParsedMonitoring = {};
 var _cachedJadwalRawValues = null;
 var _cachedJadwalDispValues = null;
 var _cachedJadwalGrid = {};
+var _cachedBuktiDukungMap = {};
 
 function resetMemoryCache() {
   _cachedSheetsList = null;
@@ -39,6 +40,7 @@ function resetMemoryCache() {
   _cachedJadwalRawValues = null;
   _cachedJadwalDispValues = null;
   _cachedJadwalGrid = {};
+  _cachedBuktiDukungMap = {};
 }
 
 function getCachedSheets(ss) {
@@ -83,7 +85,15 @@ function clearScriptCacheKeys(keys) {
   try {
     var c = CacheService.getScriptCache();
     if (keys && keys.length) {
-      c.removeAll(keys);
+      var validKeys = [];
+      for (var i = 0; i < keys.length; i++) {
+        if (keys[i] && typeof keys[i] === 'string') {
+          validKeys.push(keys[i]);
+        }
+      }
+      if (validKeys.length > 0) {
+        c.removeAll(validKeys);
+      }
     }
   } catch (e) { /* ignore */ }
 }

@@ -1599,7 +1599,7 @@ body {
           <i class="fa-solid fa-file-export text-xs"></i>
           <span>Export Laporan</span>
         </button>
-        <button onclick="loadIntegratedMonitoringData()" class="px-3.5 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer active:scale-95">
+        <button onclick="loadIntegratedMonitoringData(true)" class="px-3.5 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer active:scale-95">
           <i class="fa-solid fa-rotate text-xs"></i>
           <span>Terapkan Filter</span>
         </button>
@@ -1661,7 +1661,7 @@ body {
 
     <!-- Pencarian Real-Time Monitoring -->
     <div class="relative">
-      <input type="text" id="searchAdminMonitoring" oninput="filterAdminMonitoringRealtime()" placeholder="Pencarian realtime: ketik nama tugas, pegawai, atau ruangan..." class="w-full pl-9 pr-4 py-2.5 text-xs rounded-xl border border-slate-200 bg-slate-50 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 focus:bg-white font-medium placeholder-slate-400 transition">
+      <input type="text" id="searchAdminMonitoring" oninput="debouncedFilterAdminMonitoring()" placeholder="Pencarian realtime: ketik nama tugas, pegawai, atau ruangan..." class="w-full pl-9 pr-4 py-2.5 text-xs rounded-xl border border-slate-200 bg-slate-50 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 focus:bg-white font-medium placeholder-slate-400 transition">
       <i class="fa-solid fa-search absolute left-3 top-3.5 text-slate-400 text-xs"></i>
     </div>
 
@@ -1720,7 +1720,7 @@ body {
                 <p class="text-xs text-slate-400 mt-0.5">Pantau jadwal piket satpam bulanan dan ubah jadwal shift harian secara langsung</p>
               </div>
               <div class="flex items-center gap-2">
-                <button onclick="loadJadwalPiketSecurityMatrix()" class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5">
+                <button onclick="loadJadwalPiketSecurityMatrix(true)" class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5">
                   <i class="fa-solid fa-rotate"></i> Muat Ulang
                 </button>
               </div>
@@ -1880,7 +1880,7 @@ body {
                 <button onclick="openInspeksiMutuModal()" class="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-semibold shadow-sm transition flex items-center gap-2">
                   <i class="fa-solid fa-plus"></i> Tambah Inspeksi Baru
                 </button>
-                <button onclick="loadInspeksiMutuData()" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition">
+                <button onclick="loadInspeksiMutuData(inspCurrentUnitFilter || 'SEMUA', true)" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition">
                   <i class="fa-solid fa-rotate"></i>
                 </button>
               </div>
@@ -2638,15 +2638,29 @@ function formatDateIndo(day, month, year) {
   return `${day} ${months[month] || month} ${year}`;
 }
 
-function isKeamananTaskForShift(task, shiftKode) {
-  if (!task || !shiftKode || shiftKode === 'O') return false;
-  const rUpper = String(task.ruangan || '').toUpperCase();
-  if (shiftKode === 'P') {
-    return rUpper.includes('PAGI') || rUpper.includes('JAM KERJA');
+function isKeamananTaskForShift(t, kodeShift) {
+  if (!t || !kodeShift || kodeShift === 'O') return false;
+  const combined = (String(t.ruangan || '') + ' ' + String(t.kegiatan || '') + ' ' + String(t.item || '')).toUpperCase();
+
+  const hasPagi = combined.includes('PAGI') || combined.includes('JAM KERJA') || combined.includes('SIANG') || combined.includes('SHIFT P');
+  const hasSore = combined.includes('SORE') || combined.includes('SHIFT S');
+  const hasMalam = combined.includes('MALAM') || combined.includes('SHIFT M');
+
+  if (!hasPagi && !hasSore && !hasMalam) {
+    return true;
   }
-  if (shiftKode === 'S' || shiftKode === 'M') {
-    return rUpper.includes('MALAM');
+
+  if (kodeShift === 'P') {
+    if (hasMalam || hasSore) return false;
+    return hasPagi;
+  } else if (kodeShift === 'S') {
+    if (hasPagi) return false;
+    return hasSore || hasMalam;
+  } else if (kodeShift === 'M') {
+    if (hasPagi) return false;
+    return hasMalam;
   }
+
   return false;
 }
 
@@ -3160,14 +3174,17 @@ function onGlobalDateChange() {
     }
 
 function refreshCurrentPage() {
+      if (typeof clearManagerClientCache === 'function') {
+        clearManagerClientCache();
+      }
       if (activeView === 'dashboard-supervisor') {
-        loadSupervisorDashboardData();
+        loadSupervisorDashboardData(true);
       } else if (activeView === 'monitoring-admin') {
-        loadIntegratedMonitoringData();
+        loadIntegratedMonitoringData(true);
       } else if (activeView === 'shift-security') {
-        loadJadwalPiketSecurityMatrix();
+        loadJadwalPiketSecurityMatrix(true);
       } else if (activeView === 'inspeksi-mutu') {
-        loadInspeksiMutuData('SEMUA', true);
+        loadInspeksiMutuData(typeof inspCurrentUnitFilter !== 'undefined' ? inspCurrentUnitFilter : 'SEMUA', true);
       } else if (activeView === 'dashboard') {
         loadDashboardData();
       } else if (activeView === 'kebersihan' || activeView === 'pelayanan') {
@@ -3176,7 +3193,7 @@ function refreshCurrentPage() {
         loadJadwalKeamanan();
       } else if (activeView === 'rekap') {
         if (isManagerRole(currentUser)) {
-          loadIntegratedRekapData();
+          loadIntegratedRekapData(true);
         } else {
           loadRekapData();
         }
@@ -3184,6 +3201,8 @@ function refreshCurrentPage() {
         initProfilView();
       }
     }
+
+let _toastTimerId = null;
 
 function showToast(message, type = 'info') {
       const toast = document.getElementById('toastNotification');
@@ -3198,13 +3217,17 @@ function showToast(message, type = 'info') {
       } else if (type === 'error') {
         toastIcon.className = "w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-white bg-rose-600";
         toastIcon.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i>';
+      } else if (type === 'warning') {
+        toastIcon.className = "w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-white bg-amber-500";
+        toastIcon.innerHTML = '<i class="fa-solid fa-circle-exclamation"></i>';
       } else {
         toastIcon.className = "w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-white bg-blue-600";
         toastIcon.innerHTML = '<i class="fa-solid fa-info"></i>';
       }
 
       toast.classList.remove('translate-x-full');
-      setTimeout(() => {
+      if (_toastTimerId) clearTimeout(_toastTimerId);
+      _toastTimerId = setTimeout(() => {
         closeToast();
       }, 3500);
     }
@@ -4018,7 +4041,8 @@ function openViewBuktiModal(data) {
       dashboard: {},
       monitoring: {},
       rekap: {},
-      security: {}
+      security: {},
+      inspeksi: {}
     };
 
     /**
@@ -5156,10 +5180,16 @@ function renderMonitoringView() {
       const cellDate = new Date(currentTahun, currentBulan - 1, dayNum);
       const currentDate = new Date(todayYear, todayMonth - 1, todayNum);
       const isPastDate = (cellDate < currentDate);
+      const isFutureDate = (cellDate > currentDate);
+
+      if (isFutureDate && !isManagerRole(currentUser)) {
+        showToast("Checklist untuk tanggal mendatang belum dapat diisi.", "warning");
+        return;
+      }
 
       const st = item.dailyStatus ? item.dailyStatus[dayNum] : '-';
 
-      if (isPastDate && st === '1') {
+      if (isPastDate && st === '1' && !isManagerRole(currentUser)) {
         showToast("Data pada tanggal lampau yang sudah terisi (TRUE) dikunci dan tidak dapat diubah.", "info");
         return;
       }
@@ -5574,18 +5604,32 @@ function renderJadwalKeamananUI() {
     }
 
 async function toggleKeamananTaskCheck(sheetRowIndex, colIndex, newStatus, dayNum) {
+      const currentBulan = Number(document.getElementById('globalMonthSelect').value);
+      const currentTahun = Number(document.getElementById('globalYearSelect').value);
+      const now = new Date();
+      const cellDate = new Date(currentTahun, currentBulan - 1, dayNum);
+      const currentDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+      if (cellDate > currentDate && !isManagerRole(currentUser)) {
+        showToast("Checklist untuk tanggal mendatang belum dapat diisi.", "warning");
+        return;
+      }
+
+      let oldStatus = '0';
       if (cachedKeamananData && cachedKeamananData.taskItems) {
         const item = cachedKeamananData.taskItems.find(i => i.sheetRowIndex === sheetRowIndex);
         if (item) {
           if (!item.dailyStatus) item.dailyStatus = {};
+          oldStatus = item.dailyStatus[dayNum] || '0';
+          if (cellDate < currentDate && (oldStatus === '1' || oldStatus === 1) && !isManagerRole(currentUser)) {
+            showToast("Data tanggal lampau yang sudah selesai dikunci dan tidak dapat diubah.", "info");
+            return;
+          }
           item.dailyStatus[dayNum] = newStatus ? '1' : '0';
         }
       }
       renderJadwalKeamananUI();
       showToast("Status tugas keamanan diperbarui!", "success");
-
-      const currentBulan = Number(document.getElementById('globalMonthSelect').value);
-      const currentTahun = Number(document.getElementById('globalYearSelect').value);
 
       try {
         const res = await callBackend('updateMonitoringStatus', {
@@ -6139,7 +6183,8 @@ function clearManagerClientCache() {
         dashboard: {},
         monitoring: {},
         rekap: {},
-        security: {}
+        security: {},
+        inspeksi: {}
       };
     }
 
@@ -6466,14 +6511,12 @@ async function showEmployeeDetailModal(namaPegawai) {
  * ========================================================================
  */
 
+let adminMonitoringRenderLimit = 150;
+
 async function loadIntegratedMonitoringData(forceRefresh = false) {
-      const unit = document.getElementById('adminFilterUnit')?.value || 'SEMUA';
-      const pegawai = document.getElementById('adminFilterPegawai')?.value || 'SEMUA';
-      const ruangan = document.getElementById('adminFilterRuangan')?.value || 'SEMUA';
-      const status = document.getElementById('adminFilterStatus')?.value || 'SEMUA';
       const bulan = document.getElementById('globalMonthSelect').value;
       const tahun = document.getElementById('globalYearSelect').value;
-      const cacheKey = `${bulan}_${tahun}_${unit}_${pegawai}_${ruangan}_${status}`;
+      const cacheKey = `${bulan}_${tahun}`;
 
       if (!forceRefresh && window._managerDataCache.monitoring[cacheKey]) {
         cachedIntegratedMonitoringData = window._managerDataCache.monitoring[cacheKey];
@@ -6489,10 +6532,10 @@ async function loadIntegratedMonitoringData(forceRefresh = false) {
           token: sessionToken,
           bulan,
           tahun,
-          filterUnit: unit,
-          filterPegawai: pegawai,
-          filterRuangan: ruangan,
-          filterStatus: status
+          filterUnit: 'SEMUA',
+          filterPegawai: 'SEMUA',
+          filterRuangan: 'SEMUA',
+          filterStatus: 'SEMUA'
         });
         showLoader(false);
         if (res && res.success) {
@@ -6607,11 +6650,26 @@ function onAdminFilterPegawaiChange() {
 }
 
 function filterAdminMonitoringRealtime() {
+  adminMonitoringRenderLimit = 150;
+  renderIntegratedMonitoringUI();
+}
+
+const debouncedFilterAdminMonitoring = (typeof debounce === 'function')
+  ? debounce(() => filterAdminMonitoringRealtime(), 180)
+  : filterAdminMonitoringRealtime;
+
+function showMoreAdminMonitoringRows(showAll = false) {
+  if (showAll && window._currentFilteredSupervisorItems) {
+    adminMonitoringRenderLimit = window._currentFilteredSupervisorItems.length;
+  } else {
+    adminMonitoringRenderLimit += 150;
+  }
   renderIntegratedMonitoringUI();
 }
 
 function changeAdminMonitoringPeriod(p) {
       adminMonitoringCurrentPeriod = p;
+      adminMonitoringRenderLimit = 150;
       renderAdminPeriodSubNav();
       renderIntegratedMonitoringUI();
     }
@@ -6695,6 +6753,10 @@ function renderIntegratedMonitoringUI() {
         // Status Filter
         if (stFilter === 'SELESAI' && !it.isDone) return false;
         if (stFilter === 'BELUM' && it.isDone) return false;
+        if ((stFilter === 'VALID' || stFilter === 'TERVALIDASI') && it.statusPengawas !== true) return false;
+        if ((stFilter === 'BELUM_VALID' || stFilter === 'BELUM_TERVALIDASI') && it.statusPengawas === true) return false;
+        if (stFilter === 'ADA_BUKTI' && it.adaBukti !== true) return false;
+        if (stFilter === 'TANPA_BUKTI' && it.adaBukti === true) return false;
         // Period Filter
         if (adminMonitoringCurrentPeriod === 'harian' && it.dayNum !== adminMonitoringCurrentDay) return false;
         if (adminMonitoringCurrentPeriod === 'mingguan' && it.weekNum !== adminMonitoringCurrentWeek) return false;
@@ -6726,7 +6788,10 @@ function renderIntegratedMonitoringUI() {
         return;
       }
 
-      tbody.innerHTML = filtered.map((it, idx) => {
+      const visibleItems = filtered.slice(0, adminMonitoringRenderLimit);
+      const remainingCount = filtered.length - visibleItems.length;
+
+      let rowsHtml = visibleItems.map((it, idx) => {
         const isDone = it.isDone;
         const isPengawasValid = (it.statusPengawas === true);
         const hasEvidence = (it.adaBukti === true);
@@ -6813,6 +6878,26 @@ function renderIntegratedMonitoringUI() {
           </tr>
         `;
       }).join('');
+
+      if (remainingCount > 0) {
+        rowsHtml += `
+          <tr class="bg-slate-50/90 border-t border-slate-200">
+            <td colspan="9" class="py-3.5 px-4 text-center">
+              <div class="flex flex-wrap items-center justify-center gap-2.5 text-xs">
+                <span class="text-slate-500 font-medium">Menampilkan <strong>${visibleItems.length}</strong> dari <strong>${filtered.length}</strong> item checklist</span>
+                <button type="button" onclick="showMoreAdminMonitoringRows(false)" class="px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold shadow-xs transition cursor-pointer">
+                  <i class="fa-solid fa-angles-down mr-1"></i>Tampilkan +${Math.min(150, remainingCount)} Item Berikutnya
+                </button>
+                <button type="button" onclick="showMoreAdminMonitoringRows(true)" class="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold transition cursor-pointer">
+                  Tampilkan Semua (${filtered.length})
+                </button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }
+
+      tbody.innerHTML = rowsHtml;
     }
 
     /**
@@ -6856,6 +6941,10 @@ function renderIntegratedMonitoringUI() {
           showToast(res.message || (newStatus ? 'Tugas pegawai berhasil dicentang selesai oleh Pengawas!' : 'Centang tugas dibatalkan.'), 'success');
           if (res.data && res.data.taskKey) {
             it.taskKey = res.data.taskKey;
+          }
+          if (window._managerDataCache) {
+            window._managerDataCache.dashboard = {};
+            window._managerDataCache.rekap = {};
           }
           renderIntegratedMonitoringUI();
         } else {
@@ -6920,6 +7009,10 @@ function renderIntegratedMonitoringUI() {
             it.statusPengawas = res.data.statusPengawas;
             it.namaPengawas = res.data.namaPengawas;
             it.waktuValidasi = res.data.waktuValidasiPengawas;
+          }
+          if (window._managerDataCache) {
+            window._managerDataCache.dashboard = {};
+            window._managerDataCache.rekap = {};
           }
           renderIntegratedMonitoringUI();
         } else {
@@ -7216,7 +7309,11 @@ function renderIntegratedMonitoringUI() {
           if (fileId) seenFiles[fileId] = true;
 
           const tglKey = Number(p.tanggal) || 0;
-          const groupKey = (tglKey > 0) ? String(tglKey) : (fileId ? ('file_' + fileId) : ('idx_' + Math.random()));
+          const pegKey = String(p.namaPegawai || p.username || '').toLowerCase().trim();
+          const ruangKey = String(p.ruangan || '').toLowerCase().trim();
+          const groupKey = (tglKey > 0)
+            ? `${tglKey}_${pegKey}_${ruangKey}`
+            : (fileId ? ('file_' + fileId) : ('idx_' + Math.random()));
 
           if (!byDate[groupKey]) {
             byDate[groupKey] = p;

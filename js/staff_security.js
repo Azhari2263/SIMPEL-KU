@@ -309,18 +309,32 @@ function renderJadwalKeamananUI() {
     }
 
 async function toggleKeamananTaskCheck(sheetRowIndex, colIndex, newStatus, dayNum) {
+      const currentBulan = Number(document.getElementById('globalMonthSelect').value);
+      const currentTahun = Number(document.getElementById('globalYearSelect').value);
+      const now = new Date();
+      const cellDate = new Date(currentTahun, currentBulan - 1, dayNum);
+      const currentDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+      if (cellDate > currentDate && !isManagerRole(currentUser)) {
+        showToast("Checklist untuk tanggal mendatang belum dapat diisi.", "warning");
+        return;
+      }
+
+      let oldStatus = '0';
       if (cachedKeamananData && cachedKeamananData.taskItems) {
         const item = cachedKeamananData.taskItems.find(i => i.sheetRowIndex === sheetRowIndex);
         if (item) {
           if (!item.dailyStatus) item.dailyStatus = {};
+          oldStatus = item.dailyStatus[dayNum] || '0';
+          if (cellDate < currentDate && (oldStatus === '1' || oldStatus === 1) && !isManagerRole(currentUser)) {
+            showToast("Data tanggal lampau yang sudah selesai dikunci dan tidak dapat diubah.", "info");
+            return;
+          }
           item.dailyStatus[dayNum] = newStatus ? '1' : '0';
         }
       }
       renderJadwalKeamananUI();
       showToast("Status tugas keamanan diperbarui!", "success");
-
-      const currentBulan = Number(document.getElementById('globalMonthSelect').value);
-      const currentTahun = Number(document.getElementById('globalYearSelect').value);
 
       try {
         const res = await callBackend('updateMonitoringStatus', {

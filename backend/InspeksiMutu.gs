@@ -28,6 +28,9 @@ function setupInspeksiMutuSheet(ss) {
 
 function getInspeksiMutuData(token, bulan, tahun, unit) {
   try {
+    const session = getSessionUser(token);
+    if (!session) return { success: false, message: "Sesi telah berakhir. Silakan login kembali." };
+
     const ss = getDb();
     if (!ss) return { success: false, message: "Spreadsheet tidak ditemukan." };
 
@@ -105,22 +108,29 @@ function saveInspeksiMutu(token, payload) {
     const statusRekomendasi = data.statusRekomendasi || data.tindakLanjut || (avg >= 4.0 ? 'Sesuai Standar' : (avg >= 3.0 ? 'Perlu Perbaikan Ringan' : 'Perlu Tindakan Korektif'));
     const inspektor = session.namaPegawai || session.username || 'Supervisor';
 
-    sh.appendRow([
-      now,
-      tanggal,
-      bulan,
-      tahun,
-      unit,
-      pegawaiArea,
-      skor1,
-      skor2,
-      skor3,
-      skor4,
-      avg,
-      catatan,
-      statusRekomendasi,
-      inspektor
-    ]);
+    const lock = LockService.getScriptLock();
+    lock.tryLock(10000);
+    try {
+      sh.appendRow([
+        now,
+        tanggal,
+        bulan,
+        tahun,
+        unit,
+        pegawaiArea,
+        skor1,
+        skor2,
+        skor3,
+        skor4,
+        avg,
+        catatan,
+        statusRekomendasi,
+        inspektor
+      ]);
+      SpreadsheetApp.flush();
+    } finally {
+      try { lock.releaseLock(); } catch (eLock) {}
+    }
 
     clearScriptCacheKeys([
       "cache_spv_dash_" + bulan + "_" + tahun,

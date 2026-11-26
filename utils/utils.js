@@ -33,14 +33,28 @@ function formatDateIndo(day, month, year) {
   return `${day} ${months[month] || month} ${year}`;
 }
 
-function isKeamananTaskForShift(task, shiftKode) {
-  if (!task || !shiftKode || shiftKode === 'O') return false;
-  const rUpper = String(task.ruangan || '').toUpperCase();
-  if (shiftKode === 'P') {
-    return rUpper.includes('PAGI') || rUpper.includes('JAM KERJA');
+function isKeamananTaskForShift(t, kodeShift) {
+  if (!t || !kodeShift || kodeShift === 'O') return false;
+  const combined = (String(t.ruangan || '') + ' ' + String(t.kegiatan || '') + ' ' + String(t.item || '')).toUpperCase();
+
+  const hasPagi = combined.includes('PAGI') || combined.includes('JAM KERJA') || combined.includes('SIANG') || combined.includes('SHIFT P');
+  const hasSore = combined.includes('SORE') || combined.includes('SHIFT S');
+  const hasMalam = combined.includes('MALAM') || combined.includes('SHIFT M');
+
+  if (!hasPagi && !hasSore && !hasMalam) {
+    return true;
   }
-  if (shiftKode === 'S' || shiftKode === 'M') {
-    return rUpper.includes('MALAM');
+
+  if (kodeShift === 'P') {
+    if (hasMalam || hasSore) return false;
+    return hasPagi;
+  } else if (kodeShift === 'S') {
+    if (hasPagi) return false;
+    return hasSore || hasMalam;
+  } else if (kodeShift === 'M') {
+    if (hasPagi) return false;
+    return hasMalam;
   }
+
   return false;
 }

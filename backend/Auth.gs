@@ -330,7 +330,7 @@ function changeCredentials(token, oldPassword, newUsername, newPassword) {
     }
 
     // Temukan baris header dan indeks kolom secara dinamis
-    let colUser = 0, colNama = 1, colSheet = 2, colPass = 3;
+    let colUser = 0, colNama = 1, colSheet = 2, colPass = 3, colRole = -1, colUnit = -1, colNip = -1, colLastChange = -1;
     let headerRowIdx = 0;
 
     for (let r = 0; r < Math.min(5, rawValues.length); r++) {
@@ -341,6 +341,10 @@ function changeCredentials(token, oldPassword, newUsername, newPassword) {
         else if (h.includes('user')) colUser = c;
         else if (h.includes('nama') || h.includes('pegawai')) colNama = c;
         else if (h.includes('password') || h.includes('pass') || h.includes('sandi')) colPass = c;
+        else if (h.includes('role') || h.includes('jabatan')) colRole = c;
+        else if (h.includes('unit') || h.includes('kategori')) colUnit = c;
+        else if (h.includes('nip') || h.includes('id')) colNip = c;
+        else if (h.includes('terakhir') || h.includes('kredensial') || h.includes('ganti')) colLastChange = c;
       }
       if (cleanStr(row[colUser]).toLowerCase().includes('user') || cleanStr(row[colPass]).toLowerCase().includes('pass')) {
         headerRowIdx = r;
@@ -348,10 +352,18 @@ function changeCredentials(token, oldPassword, newUsername, newPassword) {
       }
     }
 
-    // Pastikan header kolom log timestamp ada jika belum ada
-    if (rawValues[headerRowIdx].length < 5 || !rawValues[headerRowIdx][4]) {
-      userSheet.getRange(headerRowIdx + 1, 5).setValue("Terakhir Ganti Kredensial");
-      userSheet.getRange(headerRowIdx + 1, 5)
+    if (colLastChange === -1) {
+      if (colRole === -1 && colUnit === -1 && colNip === -1 && rawValues[headerRowIdx].length <= 5) {
+        colLastChange = 4;
+      } else {
+        colLastChange = Math.max(7, rawValues[headerRowIdx].length);
+      }
+    }
+
+    // Pastikan header kolom log timestamp ada jika belum ada (tanpa menimpa kolom Role/Unit/NIP)
+    if (rawValues[headerRowIdx].length <= colLastChange || !rawValues[headerRowIdx][colLastChange]) {
+      userSheet.getRange(headerRowIdx + 1, colLastChange + 1).setValue("Terakhir Ganti Kredensial");
+      userSheet.getRange(headerRowIdx + 1, colLastChange + 1)
         .setBackground("#1e40af")
         .setFontColor("#ffffff")
         .setFontWeight("bold");
@@ -422,20 +434,33 @@ function changeCredentials(token, oldPassword, newUsername, newPassword) {
     const nowTimestamp = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
 
     // TULIS PERUBAHAN LANGSUNG KE SHEET USERS
-    userSheet.getRange(userRowIndex, colUser + 1).setValue(String(targetUsername));
-    userSheet.getRange(userRowIndex, colPass + 1).setValue(String(targetPassword));
-    userSheet.getRange(userRowIndex, 5).setValue(nowTimestamp);
+    const lock = LockService.getScriptLock();
+    lock.tryLock(10000);
+    try {
+      userSheet.getRange(userRowIndex, colUser + 1).setValue(String(targetUsername));
+      userSheet.getRange(userRowIndex, colPass + 1).setValue(String(targetPassword));
+      userSheet.getRange(userRowIndex, colLastChange + 1).setValue(nowTimestamp);
 
-    // FLUSH LANGSUNG KE SPREADSHEET AGAR TERSIMPAN PERMANEN
-    SpreadsheetApp.flush();
+      // FLUSH LANGSUNG KE SPREADSHEET AGAR TERSIMPAN PERMANEN
+      SpreadsheetApp.flush();
+    } finally {
+      try { lock.releaseLock(); } catch (eLock) {}
+    }
 
-    // Perbarui sesi aktif di Cache
+    _cachedUserList = null;
+    resetMemoryCache();
+    clearScriptCacheKeys(["cache_all_users_list"]);
+
+    // Perbarui sesi aktif di Cache dengan mempertahankan role, unit, dan nip
     const cache = CacheService.getScriptCache();
     const updatedPayload = {
       username: targetUsername,
       namaPegawai: session.namaPegawai,
       namaSheet: session.namaSheet,
       jenis: session.jenis,
+      role: session.role,
+      unit: session.unit,
+      nip: session.nip || '',
       loginTime: session.loginTime || new Date().toISOString()
     };
     const sessDuration = (typeof SESSION_DURATION_SEC !== 'undefined' && SESSION_DURATION_SEC) ? SESSION_DURATION_SEC : 21600;
@@ -447,7 +472,10 @@ function changeCredentials(token, oldPassword, newUsername, newPassword) {
       user: {
         username: targetUsername,
         namaPegawai: session.namaPegawai,
-        jenis: session.jenis
+        jenis: session.jenis,
+        role: session.role,
+        unit: session.unit,
+        nip: session.nip || ''
       }
     };
 
@@ -479,6 +507,12 @@ function logout(token) {
 function getAllUsersList(ss) {
   if (_cachedUserList && _cachedUserList.length > 0) {
     return _cachedUserList;
+  }
+
+  const cachedUsers = getScriptCacheData("cache_all_users_list");
+  if (cachedUsers && Array.isArray(cachedUsers) && cachedUsers.length > 0) {
+    _cachedUserList = cachedUsers;
+    return cachedUsers;
   }
 
   if (!ss) ss = getDb();
@@ -527,12 +561,24 @@ function getAllUsersList(ss) {
       nip: colNip !== -1 ? cleanStr(row[colNip]) : ''
     };
 
-    const targetSheet = findEmployeeSheet(ss, uObj.namaSheet, uObj.namaPegawai, uObj.username);
-    uObj.jenis = getSheetJenis(targetSheet, uObj, ss);
-    uObj.unit = determineUnit(uObj.jenis, uObj.role, uObj.unit);
+    const rLower = (uObj.role || '').toLowerCase();
+    const uLower = (uObj.username || '').toLowerCase();
+    const isMgmt = rLower.includes('admin') || rLower.includes('supervisor') || rLower.includes('kabag') ||
+                   rLower.includes('humas') || rLower.includes('korlap') || rLower.includes('koordinator') ||
+                   uLower === 'admin' || uLower === 'supervisor';
+
+    if (isMgmt) {
+      uObj.jenis = 'MANAJEMEN';
+      uObj.unit = determineUnit(uObj.jenis, uObj.role, uObj.unit);
+    } else {
+      const targetSheet = (uObj.namaSheet && uObj.namaSheet.toLowerCase() !== 'users')
+        ? findEmployeeSheet(ss, uObj.namaSheet, uObj.namaPegawai, uObj.username)
+        : null;
+      uObj.jenis = getSheetJenis(targetSheet, uObj, ss);
+      uObj.unit = determineUnit(uObj.jenis, uObj.role, uObj.unit);
+    }
 
     if (!uObj.role) {
-      const uLower = uObj.username.toLowerCase();
       if (uLower.includes('admin')) uObj.role = 'Admin';
       else if (uLower.includes('supervisor') || uLower.includes('kabag')) uObj.role = 'Supervisor';
       else if (uLower.includes('humas')) uObj.role = 'Tim Umum dan Humas';
@@ -546,6 +592,7 @@ function getAllUsersList(ss) {
   }
 
   _cachedUserList = list;
+  putScriptCacheData("cache_all_users_list", list, 120);
   return list;
 }
 

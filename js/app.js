@@ -503,14 +503,17 @@ function onGlobalDateChange() {
     }
 
 function refreshCurrentPage() {
+      if (typeof clearManagerClientCache === 'function') {
+        clearManagerClientCache();
+      }
       if (activeView === 'dashboard-supervisor') {
-        loadSupervisorDashboardData();
+        loadSupervisorDashboardData(true);
       } else if (activeView === 'monitoring-admin') {
-        loadIntegratedMonitoringData();
+        loadIntegratedMonitoringData(true);
       } else if (activeView === 'shift-security') {
-        loadJadwalPiketSecurityMatrix();
+        loadJadwalPiketSecurityMatrix(true);
       } else if (activeView === 'inspeksi-mutu') {
-        loadInspeksiMutuData('SEMUA', true);
+        loadInspeksiMutuData(typeof inspCurrentUnitFilter !== 'undefined' ? inspCurrentUnitFilter : 'SEMUA', true);
       } else if (activeView === 'dashboard') {
         loadDashboardData();
       } else if (activeView === 'kebersihan' || activeView === 'pelayanan') {
@@ -519,7 +522,7 @@ function refreshCurrentPage() {
         loadJadwalKeamanan();
       } else if (activeView === 'rekap') {
         if (isManagerRole(currentUser)) {
-          loadIntegratedRekapData();
+          loadIntegratedRekapData(true);
         } else {
           loadRekapData();
         }
@@ -527,6 +530,8 @@ function refreshCurrentPage() {
         initProfilView();
       }
     }
+
+let _toastTimerId = null;
 
 function showToast(message, type = 'info') {
       const toast = document.getElementById('toastNotification');
@@ -541,13 +546,17 @@ function showToast(message, type = 'info') {
       } else if (type === 'error') {
         toastIcon.className = "w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-white bg-rose-600";
         toastIcon.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i>';
+      } else if (type === 'warning') {
+        toastIcon.className = "w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-white bg-amber-500";
+        toastIcon.innerHTML = '<i class="fa-solid fa-circle-exclamation"></i>';
       } else {
         toastIcon.className = "w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-white bg-blue-600";
         toastIcon.innerHTML = '<i class="fa-solid fa-info"></i>';
       }
 
       toast.classList.remove('translate-x-full');
-      setTimeout(() => {
+      if (_toastTimerId) clearTimeout(_toastTimerId);
+      _toastTimerId = setTimeout(() => {
         closeToast();
       }, 3500);
     }
@@ -1361,7 +1370,8 @@ function openViewBuktiModal(data) {
       dashboard: {},
       monitoring: {},
       rekap: {},
-      security: {}
+      security: {},
+      inspeksi: {}
     };
 
     /**

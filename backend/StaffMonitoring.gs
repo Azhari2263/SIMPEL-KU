@@ -229,9 +229,6 @@ function updateMonitoringStatus(token, rowIndex, colIndex, newStatus, dayNum, mo
     if (!sheet) {
       sheet = findEmployeeSheet(ss, session.namaSheet, session.namaPegawai, session.username);
     }
-    if (!sheet) {
-      return { success: false, message: "Sheet data pegawai tidak ditemukan." };
-    }
 
     const rIdx = Number(rowIndex);
     const cIdx = Number(colIndex);
@@ -255,13 +252,104 @@ function updateMonitoringStatus(token, rowIndex, colIndex, newStatus, dayNum, mo
       (targetYear === currentYear && targetMonth < currentMonth) ||
       (targetYear === currentYear && targetMonth === currentMonth && targetDay < currentDay)
     );
+    const isFutureDate = (
+      targetYear > currentYear ||
+      (targetYear === currentYear && targetMonth > currentMonth) ||
+      (targetYear === currentYear && targetMonth === currentMonth && targetDay > currentDay)
+    );
+
+    if (isFutureDate && !isManager) {
+      return {
+        success: false,
+        message: "Checklist untuk tanggal mendatang (" + targetDay + "/" + targetMonth + "/" + targetYear + ") belum dapat diisi."
+      };
+    }
+
+    const valToSet = (newStatus === true || newStatus === '1' || newStatus === 1 || String(newStatus).toUpperCase() === 'TRUE') ? true : false;
+
+    // Jika petugas keamanan menggunakan defaultTasks (baris 101..110) tanpa sheet personal terpisah
+    if (!sheet && (session.jenis === 'KEAMANAN KANTOR' || session.unit === 'Keamanan')) {
+      const defaultSecTasks = {
+        101: { ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Mengatur lalu lintas dan membantu menyeberangkan karyawan ke kantor' },
+        102: { ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Mengatur dan mengarahkan parkiran kendaraan roda-4' },
+        103: { ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Menyambut dan membukakan pintu kendaraan pimpinan' },
+        104: { ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Merapikan susunan kendaraan roda 2 di parkiran samping dan belakang' },
+        105: { ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Patroli keamanan gedung, aset dan karyawan kantor secara berkala setiap 2 jam dan memeriksa area kantor melalui CCTV' },
+        106: { ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Mengawasi keluar masuk orang, barang dan kendaraan, mendokumentasikan dan melaporkan hal mencurigakan' },
+        107: { ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Menyambut tamu, memeriksa identitas dan mengarahkan tamu ke front office/ruang tunggu' },
+        108: { ruangan: 'MALAM', kegiatan: 'Patroli keamanan gedung secara berkala dan memeriksa area kantor melalui CCTV' },
+        109: { ruangan: 'MALAM', kegiatan: 'Memastikan pintu, jendela, dan ruangan penting terkunci dengan baik' },
+        110: { ruangan: 'MALAM', kegiatan: 'Mencegah potensi bahaya seperti kebakaran atau pencurian' }
+      };
+      const defTask = defaultSecTasks[rIdx];
+      if (!defTask) {
+        return { success: false, message: "Sheet data pegawai tidak ditemukan." };
+      }
+
+      const shBukti = setupBuktiDukungSheet(ss);
+      const taskKey = generateTaskKey(targetYear, targetMonth, targetDay, session.username || session.namaPegawai, defTask.ruangan, defTask.kegiatan);
+      const lock = LockService.getScriptLock();
+      lock.tryLock(10000);
+      try {
+        const bVals = shBukti.getDataRange().getValues();
+        let exIdx = -1;
+        for (let r = 1; r < bVals.length; r++) {
+          if (String(bVals[r][0] || '').trim() === taskKey) {
+            exIdx = r + 1;
+            break;
+          }
+        }
+        if (exIdx > 0) {
+          const curChecked = (bVals[exIdx - 1][12] === true || bVals[exIdx - 1][12] === 1 || String(bVals[exIdx - 1][12]).toUpperCase() === 'TRUE');
+          if (isPastDate && curChecked && !isManager) {
+            return {
+              success: false,
+              message: "Data tanggal lampau (" + targetDay + "/" + targetMonth + "/" + targetYear + ") yang telah selesai tidak dapat diubah kembali."
+            };
+          }
+          shBukti.getRange(exIdx, 2).setValue(now);
+          shBukti.getRange(exIdx, 13).setValue(valToSet);
+        } else {
+          const NAMA_BULAN = ['', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+          shBukti.appendRow([
+            taskKey, now, targetYear, targetMonth, NAMA_BULAN[targetMonth] || ('Bulan_' + targetMonth),
+            targetDay, Utilities.formatDate(now, "GMT+7", "HH:mm:ss") + " WIB", 'Keamanan',
+            session.namaPegawai, session.username, defTask.ruangan, defTask.kegiatan,
+            valToSet, false, '', '', false, '', '', '', '', '', ''
+          ]);
+        }
+        SpreadsheetApp.flush();
+      } finally {
+        try { lock.releaseLock(); } catch (eLock) {}
+      }
+
+      clearScriptCacheKeys([
+        "cache_spv_dash_" + targetMonth + "_" + targetYear,
+        "cache_rekap_terpadu_" + targetMonth + "_" + targetYear,
+        "cache_gen_prep_" + getAlphaOnly(session.username || session.namaPegawai) + "_" + targetMonth + "_" + targetYear
+      ]);
+      resetMemoryCache();
+
+      return {
+        success: true,
+        message: valToSet ? "Checklist berhasil ditandai selesai." : "Checklist berhasil dibatalkan.",
+        newStatus: valToSet,
+        rowIndex: rIdx,
+        colIndex: cIdx,
+        isToday: isToday
+      };
+    }
+
+    if (!sheet) {
+      return { success: false, message: "Sheet data pegawai tidak ditemukan." };
+    }
 
     const cellRange = sheet.getRange(rIdx, cIdx);
     const rawVal = cellRange.getValue();
     const currentValUpper = String(rawVal || '').toUpperCase().trim();
     const isCurrentlyChecked = (rawVal === true || rawVal === 1 || rawVal === '1' || currentValUpper === 'TRUE' || currentValUpper === 'V');
 
-    // Validasi aturan bisnis: Tanggal lampau yang sudah TRUE tidak boleh diubah kecuali oleh Admin
+    // Validasi aturan bisnis: Tanggal lampau yang sudah TRUE tidak boleh diubah kecuali oleh Admin / Pengawas
     if (isPastDate && isCurrentlyChecked && !isManager) {
       return {
         success: false,
@@ -269,11 +357,17 @@ function updateMonitoringStatus(token, rowIndex, colIndex, newStatus, dayNum, mo
       };
     }
 
-    // Tentukan nilai baru yang akan disimpan ke cell spreadsheet
-    const valToSet = (newStatus === true || newStatus === '1' || newStatus === 1 || String(newStatus).toUpperCase() === 'TRUE') ? true : false;
-
     cellRange.setValue(valToSet);
     SpreadsheetApp.flush();
+
+    // Hapus cache agar perubahan langsung terlihat di Dashboard, Monitoring, dan Rekap
+    clearScriptCacheKeys([
+      "cache_m_" + sheet.getName() + "_" + targetMonth + "_" + targetYear,
+      "cache_spv_dash_" + targetMonth + "_" + targetYear,
+      "cache_rekap_terpadu_" + targetMonth + "_" + targetYear,
+      "cache_gen_prep_" + getAlphaOnly(session.username || session.namaPegawai) + "_" + targetMonth + "_" + targetYear
+    ]);
+    resetMemoryCache();
 
     return {
       success: true,

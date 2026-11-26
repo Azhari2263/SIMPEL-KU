@@ -48,16 +48,6 @@ function getSupervisorDashboardData(token, bulan, tahun) {
     const rekapPegawaiList = [];
     const dataTindakLanjut = [];
 
-    const jadwalSheet = findJadwalSheet(ss);
-    let securityGrid = null;
-    let secRawValues = [];
-    let secDispValues = [];
-    if (jadwalSheet) {
-      secRawValues = jadwalSheet.getDataRange().getValues();
-      secDispValues = jadwalSheet.getDataRange().getDisplayValues();
-      securityGrid = parseJadwalGrid(secRawValues, selectedMonth);
-    }
-
     const shiftSecuritySummary = {
       P: 0, S: 0, M: 0, O: 0,
       todayP: 0, todayS: 0, todayM: 0, todayO: 0,
@@ -79,14 +69,7 @@ function getSupervisorDashboardData(token, bulan, tahun) {
 
       if (empUnit === 'Keamanan') {
         const resK = getJadwalKeamananInternal(ss, emp, selectedMonth, selectedYear);
-        let tasksToUse = (resK && resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
-        const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username);
-        if (empSheet) {
-          const parsedSecSheet = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
-          if (parsedSecSheet && parsedSecSheet.items && parsedSecSheet.items.length > 0) {
-            tasksToUse = parsedSecSheet.items;
-          }
-        }
+        const tasksToUse = (resK && resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
 
         if (resK && resK.jadwal && resK.jadwal.length > 0) {
           resK.jadwal.forEach(j => {
@@ -291,15 +274,7 @@ function getIntegratedMonitoringData(token, bulan, tahun, filterUnit, filterPega
       if (empUnit === 'Keamanan') {
         const resK = getJadwalKeamananInternal(ss, emp, selectedMonth, selectedYear);
         if (resK && resK.jadwal && resK.jadwal.length > 0) {
-          // Kumpulkan task items: gunakan sheet pegawai jika tersedia, atau standar defaultTasks
-          let tasksToUse = (resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
-          const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username);
-          if (empSheet) {
-            const parsedSecSheet = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
-            if (parsedSecSheet && parsedSecSheet.items && parsedSecSheet.items.length > 0) {
-              tasksToUse = parsedSecSheet.items;
-            }
-          }
+          const tasksToUse = (resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
 
           resK.jadwal.forEach(j => {
             const d = j.tanggal;
@@ -543,14 +518,7 @@ function getIntegratedRekapMonitoring(token, bulan, tahun) {
       if (empUnit === 'Keamanan') {
         const resK = getJadwalKeamananInternal(ss, emp, selectedMonth, selectedYear);
         if (resK && resK.jadwal && resK.jadwal.length > 0) {
-          let tasksToUse = (resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
-          const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username);
-          if (empSheet) {
-            const parsedSecSheet = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
-            if (parsedSecSheet && parsedSecSheet.items && parsedSecSheet.items.length > 0) {
-              tasksToUse = parsedSecSheet.items;
-            }
-          }
+          const tasksToUse = (resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
 
           resK.jadwal.forEach(j => {
             const d = j.tanggal;
@@ -737,9 +705,11 @@ function getEmployeeDetailProgress(token, employeeIdentifier, bulan, tahun) {
       }
     }
 
-    const selectedMonth = bulan ? Number(bulan) : (new Date().getMonth() + 1);
-    const selectedYear = tahun ? Number(tahun) : new Date().getFullYear();
-    const todayDate = (new Date().getMonth() + 1 === selectedMonth) ? new Date().getDate() : 1;
+    const now = new Date();
+    const selectedMonth = bulan ? Number(bulan) : (now.getMonth() + 1);
+    const selectedYear = tahun ? Number(tahun) : now.getFullYear();
+    const isCurrentMonthYear = (now.getMonth() + 1 === selectedMonth && now.getFullYear() === selectedYear);
+    const todayDate = isCurrentMonthYear ? now.getDate() : 1;
 
     if (targetUser.unit === 'Keamanan') {
       const resK = getJadwalKeamananInternal(ss, targetUser, selectedMonth, selectedYear);
@@ -747,28 +717,40 @@ function getEmployeeDetailProgress(token, employeeIdentifier, bulan, tahun) {
 
       let todayShift = 'O';
       if (resK && resK.jadwal) {
-        const jToday = resK.jadwal.find(j => j.tanggal === todayDate);
-        if (jToday) todayShift = jToday.kodeShift;
+        let jTarget = resK.jadwal.find(j => j.tanggal === todayDate);
+        if ((!jTarget || jTarget.kodeShift === 'O') && !isCurrentMonthYear) {
+          jTarget = resK.jadwal.find(j => j.kodeShift !== 'O') || jTarget;
+        }
+        if (jTarget) todayShift = jTarget.kodeShift;
       }
 
-      const formattedTasks = allSecTasks.map(t => {
-        const rUpper = String(t.ruangan || '').toUpperCase();
-        let appliesToShift = false;
-        if (todayShift === 'P' && (rUpper.includes('PAGI') || rUpper.includes('JAM KERJA'))) appliesToShift = true;
-        else if ((todayShift === 'S' || todayShift === 'M') && rUpper.includes('MALAM')) appliesToShift = true;
-        else if (todayShift === 'S' && rUpper.includes('JAM KERJA')) appliesToShift = true;
+      const activeTasksForShift = (todayShift !== 'O')
+        ? allSecTasks.filter(t => isKeamananTaskForShift(t, todayShift))
+        : [];
+
+      const formattedTasks = activeTasksForShift.map(t => {
+        let isDone = false;
+        if (t.dailyStatus && t.dailyStatus[todayDate] !== undefined && t.dailyStatus[todayDate] !== null) {
+          const st = t.dailyStatus[todayDate];
+          isDone = (st === '1' || st === 1 || st === true);
+        } else {
+          const isPastOrToday = (selectedYear < now.getFullYear()) ||
+            (selectedYear === now.getFullYear() && selectedMonth < (now.getMonth() + 1)) ||
+            (selectedYear === now.getFullYear() && selectedMonth === (now.getMonth() + 1) && todayDate <= now.getDate());
+          isDone = isPastOrToday;
+        }
 
         return {
           item: t.kegiatan,
           ruangan: t.ruangan,
           periode: 'Shift ' + todayShift,
-          isDone: appliesToShift
+          isDone: isDone
         };
       });
 
       const totalTasks = formattedTasks.length;
       const doneTasks = formattedTasks.filter(t => t.isDone).length;
-      const pct = (totalTasks > 0 && !isNaN(totalTasks)) ? Math.round((doneTasks / totalTasks) * 100) : 0;
+      const pct = (totalTasks > 0 && !isNaN(totalTasks)) ? Math.round((doneTasks / totalTasks) * 100) : (todayShift === 'O' ? 100 : 0);
 
       return {
         success: true,
@@ -962,14 +944,7 @@ function getExportLaporanData(token, tipe, bulan, tahun, targetUsername) {
 
         if (empUnit === 'Keamanan') {
           const resK = getJadwalKeamananInternal(ss, emp, selectedMonth, selectedYear);
-          let tasksToUse = (resK && resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
-          const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username);
-          if (empSheet) {
-            const parsedSecSheet = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
-            if (parsedSecSheet && parsedSecSheet.items && parsedSecSheet.items.length > 0) {
-              tasksToUse = parsedSecSheet.items;
-            }
-          }
+          const tasksToUse = (resK && resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
 
           if (resK && resK.jadwal) {
             resK.jadwal.forEach(j => {
@@ -1071,14 +1046,7 @@ function getExportLaporanData(token, tipe, bulan, tahun, targetUsername) {
 
       if (empUnit === 'Keamanan') {
         const resK = getJadwalKeamananInternal(ss, targetUser, selectedMonth, selectedYear);
-        let tasksToUse = (resK && resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
-        const empSheet = findEmployeeSheet(ss, targetUser.namaSheet, targetUser.namaPegawai, targetUser.username);
-        if (empSheet) {
-          const parsedSecSheet = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
-          if (parsedSecSheet && parsedSecSheet.items && parsedSecSheet.items.length > 0) {
-            tasksToUse = parsedSecSheet.items;
-          }
-        }
+        const tasksToUse = (resK && resK.taskItems && resK.taskItems.length > 0) ? resK.taskItems : [];
 
         if (resK && resK.jadwal) {
           jadwalSatpam = resK.jadwal;
@@ -1254,89 +1222,102 @@ function supervisorToggleStaffTaskCheck(token, payload) {
       }
     }
 
-    // 2. Simpan / Perbarui statusPetugas di sheet ValidasiDanBuktiDukung
+    // 2. Simpan / Perbarui statusPetugas di sheet ValidasiDanBuktiDukung (dengan proteksi LockService)
     const sh = setupBuktiDukungSheet(ss);
     const taskKey = payload.taskKey || generateTaskKey(yearNum, monthNum, dayNum, targetUsername || targetNamaPegawai, ruangan, namaTugas);
-    const values = sh.getDataRange().getValues();
-    let existingRowIdx = -1;
+    const now = new Date();
+    const supervisorName = session.namaPegawai || session.username || 'Pengawas';
 
-    for (let r = 1; r < values.length; r++) {
-      if (String(values[r][0] || '').trim() === taskKey) {
-        existingRowIdx = r + 1;
-        break;
-      }
-    }
-
-    if (existingRowIdx === -1 && (targetNamaPegawai || targetUsername) && namaTugas) {
-      const targetUserAlpha = getAlphaOnly(targetUsername);
-      const targetNamaAlpha = getAlphaOnly(targetNamaPegawai);
-      const targetTugasAlpha = getAlphaOnly(namaTugas);
+    const lock = LockService.getScriptLock();
+    lock.tryLock(15000);
+    try {
+      const values = sh.getDataRange().getValues();
+      let existingRowIdx = -1;
 
       for (let r = 1; r < values.length; r++) {
-        const row = values[r];
-        const rYear = Number(row[2] || 0);
-        const rMonth = Number(row[3] || 0);
-        const rDay = Number(row[5] || 0);
-        const rUserVal = String(row[9] || '').trim();
-        const rNamaVal = String(row[8] || '').trim();
-        const rUserAlpha = getAlphaOnly(rUserVal);
-        const rNamaAlpha = getAlphaOnly(rNamaVal);
-        const rTugas = getAlphaOnly(String(row[11] || ''));
-
-        const isUserMatch = (
-          (targetUserAlpha && (rUserAlpha === targetUserAlpha || rNamaAlpha === targetUserAlpha || isUserAliasMatch(rUserAlpha, targetUserAlpha))) ||
-          (targetNamaAlpha && (rUserAlpha === targetNamaAlpha || rNamaAlpha === targetNamaAlpha || isUserAliasMatch(rNamaAlpha, targetNamaAlpha)))
-        );
-
-        if (rDay === dayNum && (!rMonth || rMonth === monthNum) && (!rYear || rYear === yearNum) && isUserMatch && rTugas === targetTugasAlpha) {
+        if (String(values[r][0] || '').trim() === taskKey) {
           existingRowIdx = r + 1;
           break;
         }
       }
-    }
 
-    const now = new Date();
-    const supervisorName = session.namaPegawai || session.username || 'Pengawas';
+      if (existingRowIdx === -1 && (targetNamaPegawai || targetUsername) && namaTugas) {
+        const targetUserAlpha = getAlphaOnly(targetUsername);
+        const targetNamaAlpha = getAlphaOnly(targetNamaPegawai);
+        const targetTugasAlpha = getAlphaOnly(namaTugas);
+        const targetRuangAlpha = getAlphaOnly(ruangan);
 
-    if (existingRowIdx > 0) {
-      sh.getRange(existingRowIdx, 2).setValue(now); // Timestamp
-      sh.getRange(existingRowIdx, 13).setValue(newStatus); // StatusPetugas
-      if (!values[existingRowIdx - 1][14] && newStatus) {
-        sh.getRange(existingRowIdx, 23).setValue('Diceklist oleh Pengawas (' + supervisorName + ')');
+        for (let r = 1; r < values.length; r++) {
+          const row = values[r];
+          const rYear = Number(row[2] || 0);
+          const rMonth = Number(row[3] || 0);
+          const rDay = Number(row[5] || 0);
+          const rUserVal = String(row[9] || '').trim();
+          const rNamaVal = String(row[8] || '').trim();
+          const rUserAlpha = getAlphaOnly(rUserVal);
+          const rNamaAlpha = getAlphaOnly(rNamaVal);
+          const rRuangAlpha = getAlphaOnly(String(row[10] || ''));
+          const rTugas = getAlphaOnly(String(row[11] || ''));
+
+          const isUserMatch = (
+            (targetUserAlpha && (rUserAlpha === targetUserAlpha || rNamaAlpha === targetUserAlpha || isUserAliasMatch(rUserAlpha, targetUserAlpha))) ||
+            (targetNamaAlpha && (rUserAlpha === targetNamaAlpha || rNamaAlpha === targetNamaAlpha || isUserAliasMatch(rNamaAlpha, targetNamaAlpha)))
+          );
+          const isRuangMatch = (!targetRuangAlpha || !rRuangAlpha || rRuangAlpha === targetRuangAlpha);
+
+          if (rDay === dayNum && (!rMonth || rMonth === monthNum) && (!rYear || rYear === yearNum) && isUserMatch && isRuangMatch && rTugas === targetTugasAlpha) {
+            existingRowIdx = r + 1;
+            break;
+          }
+        }
       }
-    } else {
-      const NAMA_BULAN = ['', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
-      const newRow = [
-        taskKey,
-        now,
-        yearNum,
-        monthNum,
-        NAMA_BULAN[monthNum] || ('Bulan_' + monthNum),
-        dayNum,
-        Utilities.formatDate(now, "GMT+7", "HH:mm:ss") + " WIB",
-        unitKerja,
-        targetNamaPegawai,
-        targetUsername,
-        ruangan,
-        namaTugas,
-        newStatus, // StatusPetugas
-        false,     // StatusPengawas
-        '',        // NamaPengawas
-        '',        // WaktuValidasiPengawas
-        false,     // AdaBuktiDukung
-        '', '', '', '', '',
-        'Checklist diisi oleh Pengawas (' + supervisorName + ')'
-      ];
-      sh.appendRow(newRow);
-    }
 
-    SpreadsheetApp.flush();
+      if (existingRowIdx > 0) {
+        const rowToUpdate = values[existingRowIdx - 1].slice();
+        while (rowToUpdate.length < 23) rowToUpdate.push('');
+        rowToUpdate[1] = now; // Timestamp
+        rowToUpdate[12] = newStatus; // StatusPetugas
+        if (!rowToUpdate[14] && newStatus) {
+          rowToUpdate[22] = 'Diceklist oleh Pengawas (' + supervisorName + ')';
+        }
+        sh.getRange(existingRowIdx, 1, 1, 23).setValues([rowToUpdate.slice(0, 23)]);
+      } else {
+        const NAMA_BULAN = ['', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+        const newRow = [
+          taskKey,
+          now,
+          yearNum,
+          monthNum,
+          NAMA_BULAN[monthNum] || ('Bulan_' + monthNum),
+          dayNum,
+          Utilities.formatDate(now, "GMT+7", "HH:mm:ss") + " WIB",
+          unitKerja,
+          targetNamaPegawai,
+          targetUsername,
+          ruangan,
+          namaTugas,
+          newStatus, // StatusPetugas
+          false,     // StatusPengawas
+          '',        // NamaPengawas
+          '',        // WaktuValidasiPengawas
+          false,     // AdaBuktiDukung
+          '', '', '', '', '',
+          'Checklist diisi oleh Pengawas (' + supervisorName + ')'
+        ];
+        sh.appendRow(newRow);
+      }
+
+      SpreadsheetApp.flush();
+    } finally {
+      try { lock.releaseLock(); } catch (eLock) {}
+    }
 
     // Invalidate script caches
     clearScriptCacheKeys([
       "cache_spv_dash_" + monthNum + "_" + yearNum,
       "cache_rekap_terpadu_" + monthNum + "_" + yearNum,
-      empSheet ? ("cache_m_" + empSheet.getName() + "_" + monthNum + "_" + yearNum) : null
+      empSheet ? ("cache_m_" + empSheet.getName() + "_" + monthNum + "_" + yearNum) : null,
+      "cache_gen_prep_" + getAlphaOnly(targetUsername || targetNamaPegawai) + "_" + monthNum + "_" + yearNum
     ]);
     resetMemoryCache();
 

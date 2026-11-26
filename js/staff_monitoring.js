@@ -792,10 +792,16 @@ function renderMonitoringView() {
       const cellDate = new Date(currentTahun, currentBulan - 1, dayNum);
       const currentDate = new Date(todayYear, todayMonth - 1, todayNum);
       const isPastDate = (cellDate < currentDate);
+      const isFutureDate = (cellDate > currentDate);
+
+      if (isFutureDate && !isManagerRole(currentUser)) {
+        showToast("Checklist untuk tanggal mendatang belum dapat diisi.", "warning");
+        return;
+      }
 
       const st = item.dailyStatus ? item.dailyStatus[dayNum] : '-';
 
-      if (isPastDate && st === '1') {
+      if (isPastDate && st === '1' && !isManagerRole(currentUser)) {
         showToast("Data pada tanggal lampau yang sudah terisi (TRUE) dikunci dan tidak dapat diubah.", "info");
         return;
       }

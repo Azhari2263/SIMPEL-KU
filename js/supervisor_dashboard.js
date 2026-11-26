@@ -9,7 +9,8 @@ function clearManagerClientCache() {
         dashboard: {},
         monitoring: {},
         rekap: {},
-        security: {}
+        security: {},
+        inspeksi: {}
       };
     }
 

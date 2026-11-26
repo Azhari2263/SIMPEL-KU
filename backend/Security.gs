@@ -316,14 +316,20 @@ function getJadwalKeamanan(token, bulan, tahun) {
 
     const curYearNum = tahun ? Number(tahun) : new Date().getFullYear();
     const bMap = getBuktiDukungMap(ss, selectedMonth, curYearNum);
+    const hasPersonalSheet = Boolean(empSheet);
     taskItems.forEach(function(t) {
       t.dailyEvidence = {};
+      if (!t.dailyStatus) t.dailyStatus = {};
       schedCols.forEach(function(sc) {
         const d = sc.tanggal;
         const tKey = generateTaskKey(curYearNum, selectedMonth, d, session.username || session.namaPegawai, t.ruangan, t.kegiatan);
-        const fKey = [d, getAlphaOnly(session.namaPegawai || session.username), getAlphaOnly(t.ruangan), getAlphaOnly(t.kegiatan)].join('_');
-        const rec = bMap.map[tKey] || bMap.fallbackMap[fKey];
+        const fKey1 = [d, getAlphaOnly(session.namaPegawai || session.username), getAlphaOnly(t.ruangan), getAlphaOnly(t.kegiatan)].join('_');
+        const fKey2 = [d, getAlphaOnly(session.username || session.namaPegawai), getAlphaOnly(t.ruangan), getAlphaOnly(t.kegiatan)].join('_');
+        const rec = bMap.map[tKey] || bMap.fallbackMap[fKey1] || bMap.fallbackMap[fKey2];
         if (rec) {
+          if (!hasPersonalSheet) {
+            t.dailyStatus[d] = rec.statusPetugas ? '1' : '0';
+          }
           t.dailyEvidence[d] = {
             adaBukti: rec.adaBuktiDukung,
             fileId: rec.fileIdDrive,
@@ -376,9 +382,25 @@ function getJadwalKeamananInternal(ss, userObj, bulan, tahun) {
     const jadwalSheet = findJadwalSheet(ss);
     if (!jadwalSheet) return null;
 
-    const rawValues = jadwalSheet.getDataRange().getValues();
-    const displayValues = jadwalSheet.getDataRange().getDisplayValues();
-    const grid = parseJadwalGrid(rawValues, bulan);
+    const selectedMonth = bulan ? Number(bulan) : (new Date().getMonth() + 1);
+    const selectedYear = tahun ? Number(tahun) : new Date().getFullYear();
+
+    let rawValues = (typeof _cachedJadwalRawValues !== 'undefined' && _cachedJadwalRawValues) ? _cachedJadwalRawValues : null;
+    let displayValues = (typeof _cachedJadwalDispValues !== 'undefined' && _cachedJadwalDispValues) ? _cachedJadwalDispValues : null;
+    if (!rawValues || !displayValues) {
+      rawValues = jadwalSheet.getDataRange().getValues();
+      displayValues = jadwalSheet.getDataRange().getDisplayValues();
+      if (typeof _cachedJadwalRawValues !== 'undefined') _cachedJadwalRawValues = rawValues;
+      if (typeof _cachedJadwalDispValues !== 'undefined') _cachedJadwalDispValues = displayValues;
+    }
+
+    let grid = (typeof _cachedJadwalGrid !== 'undefined' && _cachedJadwalGrid[selectedMonth]) ? _cachedJadwalGrid[selectedMonth] : null;
+    if (!grid) {
+      grid = parseJadwalGrid(rawValues, selectedMonth);
+      if (typeof _cachedJadwalGrid !== 'undefined' && grid && !grid.error) {
+        _cachedJadwalGrid[selectedMonth] = grid;
+      }
+    }
     if (!grid || !grid.schedCols) return null;
 
     let employeeRowIdx = findEmployeeRowInJadwal(rawValues, userObj, 0);
@@ -408,29 +430,54 @@ function getJadwalKeamananInternal(ss, userObj, bulan, tahun) {
       };
     });
 
-    const defaultTasks = [
-      { row: 101, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Mengatur lalu lintas dan membantu menyeberangkan karyawan ke kantor' },
-      { row: 102, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Mengatur dan mengarahkan parkiran kendaraan roda-4' },
-      { row: 103, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Menyambut dan membukakan pintu kendaraan pimpinan' },
-      { row: 104, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Merapikan susunan kendaraan roda 2 di parkiran samping dan belakang' },
-      { row: 105, ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Patroli keamanan gedung, aset dan karyawan kantor secara berkala setiap 2 jam dan memeriksa area kantor melalui CCTV' },
-      { row: 106, ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Mengawasi keluar masuk orang, barang dan kendaraan, mendokumentasikan dan melaporkan hal mencurigakan' },
-      { row: 107, ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Menyambut tamu, memeriksa identitas dan mengarahkan tamu ke front office/ruang tunggu' },
-      { row: 108, ruangan: 'MALAM (23.00-07.30)', kegiatan: 'Patroli keamanan gedung secara berkala dan memeriksa area kantor melalui CCTV' },
-      { row: 109, ruangan: 'MALAM (23.00-07.30)', kegiatan: 'Memastikan pintu, jendela, dan ruangan penting terkunci dengan baik' },
-      { row: 110, ruangan: 'MALAM (23.00-07.30)', kegiatan: 'Mencegah potensi bahaya seperti kebakaran atau pencurian' }
-    ];
-
     const colMapping = {};
     grid.schedCols.forEach(sc => { colMapping[sc.tanggal] = sc.colIdx + 1; });
 
-    let finalTasks = defaultTasks;
+    let finalTasks = null;
     const empSheet = findEmployeeSheet(ss, userObj.namaSheet, userObj.namaPegawai, userObj.username);
     if (empSheet) {
-      const parsedTasks = readSheetMonitoring(empSheet, bulan, tahun);
+      const parsedTasks = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
       if (parsedTasks && parsedTasks.items && parsedTasks.items.length > 0) {
         finalTasks = parsedTasks.items;
       }
+    }
+
+    if (!finalTasks) {
+      const defaultTasks = [
+        { row: 101, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Mengatur lalu lintas dan membantu menyeberangkan karyawan ke kantor' },
+        { row: 102, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Mengatur dan mengarahkan parkiran kendaraan roda-4' },
+        { row: 103, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Menyambut dan membukakan pintu kendaraan pimpinan' },
+        { row: 104, ruangan: 'PAGI (06.00-07.30)', kegiatan: 'Merapikan susunan kendaraan roda 2 di parkiran samping dan belakang' },
+        { row: 105, ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Patroli keamanan gedung, aset dan karyawan kantor secara berkala setiap 2 jam dan memeriksa area kantor melalui CCTV' },
+        { row: 106, ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Mengawasi keluar masuk orang, barang dan kendaraan, mendokumentasikan dan melaporkan hal mencurigakan' },
+        { row: 107, ruangan: 'SELAMA JAM KERJA (07.30-16.00)', kegiatan: 'Menyambut tamu, memeriksa identitas dan mengarahkan tamu ke front office/ruang tunggu' },
+        { row: 108, ruangan: 'MALAM (23.00-07.30)', kegiatan: 'Patroli keamanan gedung secara berkala dan memeriksa area kantor melalui CCTV' },
+        { row: 109, ruangan: 'MALAM (23.00-07.30)', kegiatan: 'Memastikan pintu, jendela, dan ruangan penting terkunci dengan baik' },
+        { row: 110, ruangan: 'MALAM (23.00-07.30)', kegiatan: 'Mencegah potensi bahaya seperti kebakaran atau pencurian' }
+      ];
+
+      const bMap = getBuktiDukungMap(ss, selectedMonth, selectedYear);
+      finalTasks = defaultTasks.map(t => {
+        const dailyStatus = {};
+        grid.schedCols.forEach(sc => {
+          const d = sc.tanggal;
+          const tKey = generateTaskKey(selectedYear, selectedMonth, d, userObj.username || userObj.namaPegawai, t.ruangan, t.kegiatan);
+          const fKey1 = [d, getAlphaOnly(userObj.namaPegawai || userObj.username), getAlphaOnly(t.ruangan), getAlphaOnly(t.kegiatan)].join('_');
+          const fKey2 = [d, getAlphaOnly(userObj.username || userObj.namaPegawai), getAlphaOnly(t.ruangan), getAlphaOnly(t.kegiatan)].join('_');
+          const rec = bMap.map[tKey] || bMap.fallbackMap[fKey1] || bMap.fallbackMap[fKey2];
+          if (rec) {
+            dailyStatus[d] = rec.statusPetugas ? '1' : '0';
+          }
+        });
+        return {
+          sheetRowIndex: t.row,
+          ruangan: t.ruangan,
+          jenis: 'Keamanan',
+          kegiatan: t.kegiatan,
+          dailyStatus: dailyStatus,
+          colMapping: colMapping
+        };
+      });
     }
 
     return {
