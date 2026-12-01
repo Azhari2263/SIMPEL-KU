@@ -21,7 +21,8 @@ var SHEET_NAMES = {
   USERS: 'Users',
   JADWAL_SECURITY: 'JadwalPiketSecurity',
   INSPEKSI_MUTU: 'InspeksiMutu',
-  BUKTI_DUKUNG: 'ValidasiDanBuktiDukung'
+  BUKTI_DUKUNG: 'ValidasiDanBuktiDukung',
+  DOKUMEN_GENERATED: 'DokumenGenerated'
 };
 
 // Mapping Bulan Bahasa Indonesia

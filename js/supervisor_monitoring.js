@@ -607,6 +607,8 @@ function renderIntegratedMonitoringUI() {
      * ========================================================================
      */
     let _lastExportReportData = null;
+    let _currentGeneratedStatus = null;
+    let _exportPreviewReqCounter = 0;
 
     function openExportModal(defaultEmpUsername = null) {
       const curMonth = document.getElementById('globalMonthSelect')?.value || (new Date().getMonth() + 1);
@@ -644,10 +646,14 @@ function renderIntegratedMonitoringUI() {
         }
       }
 
-      const resArea = document.getElementById('rekapKegiatanResultArea');
-      if (resArea) resArea.classList.add('hidden');
-      const btnKipapp = document.getElementById('btnBuatKipapp');
-      if (btnKipapp) btnKipapp.classList.add('hidden');
+      if (typeof resetSavedDocsUiState === 'function') {
+        resetSavedDocsUiState();
+      } else {
+        const resArea = document.getElementById('rekapKegiatanResultArea');
+        if (resArea) resArea.classList.add('hidden');
+        const btnKipapp = document.getElementById('btnBuatKipapp');
+        if (btnKipapp) btnKipapp.classList.add('hidden');
+      }
       openModal('modalExportLaporan');
       // Trigger live preview begitu modal terbuka
       setTimeout(() => {
@@ -725,6 +731,8 @@ function renderIntegratedMonitoringUI() {
       const previewArea = document.getElementById('modalExportPreviewArea');
       if (!previewArea) return;
 
+      const reqId = ++_exportPreviewReqCounter;
+
       const role = (currentUser?.role || '').toLowerCase();
       const isManager = role.includes('admin') || role.includes('supervisor') || role.includes('kabag') || role.includes('umum');
       let scope = document.querySelector('input[name="exportScope"]:checked')?.value || 'semua';
@@ -742,6 +750,10 @@ function renderIntegratedMonitoringUI() {
         }
       }
 
+      if (typeof resetSavedDocsUiState === 'function') {
+        resetSavedDocsUiState(scope === 'individu');
+      }
+
       previewArea.innerHTML = `
         <div class="text-center py-10 text-slate-400">
           <div class="w-6 h-6 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto mb-2"></div>
@@ -755,13 +767,22 @@ function renderIntegratedMonitoringUI() {
           tipe: scope,
           bulan: bulan,
           tahun: tahun,
-          targetUsername: targetUser
+          targetUsername: targetUser,
+          includeGeneratedStatus: (scope === 'individu')
         });
+
+        if (reqId !== _exportPreviewReqCounter) return;
 
         if (res && res.success && res.data) {
           _lastExportReportData = res.data;
           previewArea.innerHTML = renderLaporanPreviewHtml(res.data);
+          if (scope === 'individu' && typeof applySavedGeneratedDocsState === 'function') {
+            applySavedGeneratedDocsState(res.data.generatedStatus || null);
+          } else if (typeof resetSavedDocsUiState === 'function') {
+            resetSavedDocsUiState(false);
+          }
         } else {
+          if (typeof resetSavedDocsUiState === 'function') resetSavedDocsUiState(false);
           previewArea.innerHTML = `
             <div class="p-6 text-center text-xs text-rose-500 font-medium">
               <i class="fa-solid fa-circle-exclamation mr-1"></i>${escapeHtml(res?.message || 'Gagal memuat pratinjau laporan.')}
@@ -769,6 +790,8 @@ function renderIntegratedMonitoringUI() {
           `;
         }
       } catch (err) {
+        if (reqId !== _exportPreviewReqCounter) return;
+        if (typeof resetSavedDocsUiState === 'function') resetSavedDocsUiState(false);
         previewArea.innerHTML = `
           <div class="p-6 text-center text-xs text-rose-500 font-medium">
             Kesalahan: ${escapeHtml(err.message)}
@@ -2270,7 +2293,132 @@ function renderIntegratedMonitoringUI() {
       `;
     }
 
-    async function executeGenerateDokumenPerKegiatan(resumeStartIndex = 0) {
+    function resetSavedDocsUiState() {
+      _currentGeneratedStatus = null;
+      const resArea = document.getElementById('rekapKegiatanResultArea');
+      if (resArea) {
+        resArea.classList.add('hidden');
+        resArea.innerHTML = '';
+      }
+      updateDocGenButtonsFromStatus(null);
+    }
+
+    function isStatusMatchingSelection(status, targetUser, bulan, tahun) {
+      if (!status) return false;
+      const norm = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const uTarget = norm(targetUser);
+      const uStatus = norm(status.username);
+      const nStatus = norm(status.namaPegawai);
+      const userMatch = !uTarget || uTarget === uStatus || uTarget === nStatus;
+      return userMatch && Number(status.bulan) === Number(bulan) && Number(status.tahun) === Number(tahun);
+    }
+
+    function updateDocGenButtonsFromStatus(status) {
+      const btnGen = document.getElementById('btnGenerateDokumenKegiatan');
+      const btnKipapp = document.getElementById('btnBuatKipapp');
+
+      if (btnGen) {
+        btnGen.className = 'px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs';
+        if (status && status.hasSavedDocs && !status.docsHasChanges) {
+          btnGen.disabled = true;
+          btnGen.classList.add('bg-slate-100', 'text-emerald-700', 'border', 'border-emerald-200', 'cursor-default');
+          btnGen.innerHTML = '<i class="fa-solid fa-circle-check text-xs"></i><span>Dokumen Mutakhir</span>';
+        } else if (status && status.hasSavedDocs && status.docsHasChanges) {
+          btnGen.disabled = false;
+          btnGen.classList.add('bg-amber-600', 'hover:bg-amber-700', 'text-white', 'cursor-pointer', 'active:scale-95');
+          btnGen.innerHTML = '<i class="fa-solid fa-rotate text-xs"></i><span>Generate Ulang Dokumen</span>';
+        } else {
+          btnGen.disabled = false;
+          btnGen.classList.add('bg-blue-600', 'hover:bg-blue-700', 'text-white', 'cursor-pointer', 'active:scale-95');
+          btnGen.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles text-xs"></i><span>Generate Dokumen Kegiatan</span>';
+        }
+      }
+
+      if (btnKipapp) {
+        btnKipapp.className = 'px-3.5 py-2 rounded-xl text-xs font-bold transition items-center gap-1.5 shadow-xs';
+        if (!status || (!status.hasSavedDocs && !status.hasSavedKipapp)) {
+          btnKipapp.classList.add('hidden');
+          btnKipapp.disabled = false;
+          btnKipapp.innerHTML = '<i class="fa-solid fa-table-list text-xs"></i><span>Buat Kipapp</span>';
+        } else if (status.hasSavedKipapp && !status.kipappHasChanges) {
+          btnKipapp.classList.add('inline-flex', 'bg-slate-100', 'text-emerald-700', 'border', 'border-emerald-200', 'cursor-default');
+          btnKipapp.disabled = true;
+          btnKipapp.innerHTML = '<i class="fa-solid fa-circle-check text-xs"></i><span>Kipapp Mutakhir</span>';
+        } else if (status.hasSavedKipapp && status.kipappHasChanges) {
+          btnKipapp.classList.add('inline-flex', 'bg-amber-600', 'hover:bg-amber-700', 'text-white', 'cursor-pointer', 'active:scale-95');
+          btnKipapp.disabled = false;
+          btnKipapp.innerHTML = '<i class="fa-solid fa-rotate text-xs"></i><span>Generate Ulang Kipapp</span>';
+        } else {
+          btnKipapp.classList.add('inline-flex', 'bg-emerald-600', 'hover:bg-emerald-700', 'text-white', 'cursor-pointer', 'active:scale-95');
+          btnKipapp.disabled = false;
+          btnKipapp.innerHTML = '<i class="fa-solid fa-table-list text-xs"></i><span>Buat Kipapp</span>';
+        }
+      }
+    }
+
+    function applySavedGeneratedDocsState(status) {
+      _currentGeneratedStatus = status || null;
+      const resArea = document.getElementById('rekapKegiatanResultArea');
+      updateDocGenButtonsFromStatus(status);
+
+      if (!resArea) return;
+      if (!status || (!status.hasSavedDocs && !status.hasSavedKipapp)) {
+        resArea.classList.add('hidden');
+        resArea.innerHTML = '';
+        return;
+      }
+
+      resArea.classList.remove('hidden');
+      if (status.hasSavedKipapp && status.kipappResult) {
+        _accumulatedKipappData = status.kipappResult;
+        _lastGeneratedDokumenData = status.docsResult || null;
+        renderHasilKipappDanPdfUI(status.kipappResult, status);
+      } else if (status.hasSavedDocs && status.docsResult) {
+        _lastGeneratedDokumenData = status.docsResult;
+        renderHasilGenerateDokumenUI(status.docsResult, status);
+      }
+    }
+
+    function renderSavedStatusNoticeHtml(st, viewType) {
+      if (!st) return '';
+      const isKipappView = (viewType === 'kipapp');
+      const relevantChanged = isKipappView ? Boolean(st.hasChanges) : Boolean(st.docsHasChanges);
+
+      if (!relevantChanged) {
+        return `
+          <div class="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] flex items-center justify-between gap-2 flex-wrap">
+            <span class="flex items-center gap-1.5 font-semibold">
+              <i class="fa-solid fa-circle-check text-emerald-600"></i>
+              <span>${isKipappView ? 'Dokumen, PDF &amp; Kipapp tersimpan dan mutakhir (tidak ada perubahan data).' : 'Dokumen Google Docs tersimpan dan mutakhir (tidak ada perubahan data).'}</span>
+            </span>
+            <span class="text-[10px] text-emerald-700 font-medium">Siap dibuka/diunduh tanpa generate ulang</span>
+          </div>
+        `;
+      }
+
+      const reasonText = st.changeReason ? ` (${escapeHtml(st.changeReason)})` : '';
+      const regenAction = (isKipappView && !st.docsHasChanges)
+        ? 'executeGenerateKipappDanPdf(0, true)'
+        : 'executeGenerateDokumenPerKegiatan(0, true)';
+      const regenLabel = (isKipappView && !st.docsHasChanges)
+        ? 'Generate Ulang Kipapp'
+        : 'Generate Ulang Dokumen';
+
+      return `
+        <div class="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-center justify-between gap-2 flex-wrap">
+          <span class="flex items-center gap-1.5 font-semibold">
+            <i class="fa-solid fa-triangle-exclamation text-amber-600"></i>
+            <span>Terdeteksi perubahan data${reasonText}. Dokumen sebelumnya masih dapat diakses, atau perbarui sekarang.</span>
+          </span>
+          <button type="button" onclick="${regenAction}" class="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-md text-[10px] font-bold transition cursor-pointer flex items-center gap-1 shadow-2xs">
+            <i class="fa-solid fa-rotate"></i>
+            <span>${regenLabel}</span>
+          </button>
+        </div>
+      `;
+    }
+
+    async function executeGenerateDokumenPerKegiatan(resumeStartIndex = 0, forceRegen = false) {
       if (_isGeneratingDokumen) {
         showToast('Proses generate dokumen sedang berjalan. Mohon tunggu...', 'info');
         return;
@@ -2306,9 +2454,23 @@ function renderIntegratedMonitoringUI() {
         return;
       }
 
+      const startIdxNum = Math.max(0, Number(resumeStartIndex) || 0);
+      if (
+        startIdxNum === 0 &&
+        !forceRegen &&
+        isStatusMatchingSelection(_currentGeneratedStatus, targetUser, bulan, tahun) &&
+        _currentGeneratedStatus.hasSavedDocs &&
+        !_currentGeneratedStatus.docsHasChanges &&
+        _currentGeneratedStatus.docsResult
+      ) {
+        showToast('Dokumen sudah mutakhir dan tidak ada perubahan data. Menampilkan dokumen tersimpan.', 'info');
+        renderHasilGenerateDokumenUI(_currentGeneratedStatus.docsResult, _currentGeneratedStatus);
+        updateDocGenButtonsFromStatus(_currentGeneratedStatus);
+        return;
+      }
+
       const btnGen = document.getElementById('btnGenerateDokumenKegiatan');
       const btnKipapp = document.getElementById('btnBuatKipapp');
-      const resArea = document.getElementById('rekapKegiatanResultArea');
 
       _isGeneratingDokumen = true;
       if (btnGen) {
@@ -2318,7 +2480,7 @@ function renderIntegratedMonitoringUI() {
 
       const BATCH_SIZE = 4;
       const MAX_RETRIES = 3;
-      let startIndex = Math.max(0, Number(resumeStartIndex) || 0);
+      let startIndex = startIdxNum;
 
       if (startIndex === 0) {
         _accumulatedDocItems = [];
@@ -2345,7 +2507,8 @@ function renderIntegratedMonitoringUI() {
                 bulan: bulan,
                 tahun: tahun,
                 startIndex: startIndex,
-                batchSize: BATCH_SIZE
+                batchSize: BATCH_SIZE,
+                forceRegen: Boolean(forceRegen)
               });
 
               if (res && res.success && res.data) {
@@ -2366,10 +2529,7 @@ function renderIntegratedMonitoringUI() {
 
           if (!batchSuccess) {
             _isGeneratingDokumen = false;
-            if (btnGen) {
-              btnGen.disabled = false;
-              btnGen.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles text-xs"></i><span>Generate Dokumen Kegiatan</span>';
-            }
+            updateDocGenButtonsFromStatus(_currentGeneratedStatus);
             renderBatchErrorUI('docs', startIndex, totalItems, lastErrorMessage);
             showToast('Gagal memproses kegiatan: ' + lastErrorMessage, 'error');
             return;
@@ -2393,46 +2553,65 @@ function renderIntegratedMonitoringUI() {
 
         // Proses berhasil sepenuhnya
         _isGeneratingDokumen = false;
-        if (btnGen) {
-          btnGen.disabled = false;
-          btnGen.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles text-xs"></i><span>Generate Dokumen Kegiatan</span>';
-        }
 
         _accumulatedDocData.items = _accumulatedDocItems;
         _lastGeneratedDokumenData = _accumulatedDocData;
 
-        showToast(_accumulatedDocData.message || 'Dokumen rekapitulasi per kegiatan berhasil dibuat!', 'success');
-
-        if (btnKipapp) {
-          btnKipapp.classList.remove('hidden');
-          btnKipapp.classList.add('inline-flex');
+        if (_accumulatedDocData.generatedStatus) {
+          _currentGeneratedStatus = _accumulatedDocData.generatedStatus;
+          if (_lastExportReportData && _lastExportReportData.tipe === 'individu') {
+            _lastExportReportData.generatedStatus = _accumulatedDocData.generatedStatus;
+          }
         }
 
-        renderHasilGenerateDokumenUI(_accumulatedDocData);
+        showToast(_accumulatedDocData.message || 'Dokumen rekapitulasi per kegiatan berhasil dibuat!', 'success');
+
+        if (_currentGeneratedStatus) {
+          updateDocGenButtonsFromStatus(_currentGeneratedStatus);
+        } else {
+          if (btnGen) {
+            btnGen.disabled = false;
+            btnGen.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles text-xs"></i><span>Generate Dokumen Kegiatan</span>';
+          }
+          if (btnKipapp) {
+            btnKipapp.classList.remove('hidden');
+            btnKipapp.classList.add('inline-flex');
+          }
+        }
+
+        renderHasilGenerateDokumenUI(_accumulatedDocData, _currentGeneratedStatus);
 
       } catch (fatalErr) {
         _isGeneratingDokumen = false;
-        if (btnGen) {
-          btnGen.disabled = false;
-          btnGen.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles text-xs"></i><span>Generate Dokumen Kegiatan</span>';
-        }
+        updateDocGenButtonsFromStatus(_currentGeneratedStatus);
         renderBatchErrorUI('docs', startIndex, totalItems, fatalErr.message);
         showToast('Kesalahan: ' + fatalErr.message, 'error');
       }
     }
 
-    function renderHasilGenerateDokumenUI(d) {
+    function renderHasilGenerateDokumenUI(d, statusOpt) {
       const resArea = document.getElementById('rekapKegiatanResultArea');
       if (!resArea) return;
+      resArea.classList.remove('hidden');
+
+      const st = statusOpt || _currentGeneratedStatus;
+      const statusBannerHtml = renderSavedStatusNoticeHtml(st, 'docs');
 
       const items = d.items || [];
-      const itemsHtml = items.map(it => `
+      const itemsHtml = items.map(it => {
+        const statusCls = it.action === 'updated'
+          ? 'text-amber-600'
+          : (it.action === 'unchanged' ? 'text-blue-600' : 'text-emerald-600');
+        const statusLbl = it.action === 'updated'
+          ? 'Diperbarui'
+          : (it.action === 'unchanged' ? 'Tersimpan (Mutakhir)' : 'Dibuat Baru');
+        return `
         <div class="flex items-center justify-between p-2 rounded-lg bg-slate-50 border border-slate-200/80 text-[11px]">
           <div class="flex items-center gap-2 overflow-hidden">
             <span class="w-5 h-5 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center text-[10px] flex-shrink-0">${it.no}</span>
             <div class="truncate">
               <span class="font-bold text-slate-800 block truncate">${escapeHtml(it.ruangan && it.ruangan !== '-' && it.ruangan !== 'Area Umum' && it.ruangan !== 'Umum' ? (it.ruangan + ' - ' + it.kegiatan) : it.kegiatan)}</span>
-              <span class="text-[10px] text-slate-500">${it.kuantitas} checklist terlaksana &bull; ${it.totalFoto} foto terlampir &bull; Status: <strong class="${it.action === 'updated' ? 'text-amber-600' : 'text-emerald-600'}">${it.action === 'updated' ? 'Diperbarui' : 'Dibuat Baru'}</strong></span>
+              <span class="text-[10px] text-slate-500">${it.kuantitas} checklist terlaksana &bull; ${it.totalFoto} foto terlampir &bull; Status: <strong class="${statusCls}">${statusLbl}</strong></span>
             </div>
           </div>
           <a href="${it.docUrl}" target="_blank" class="px-2.5 py-1 bg-white hover:bg-blue-50 text-blue-700 font-bold rounded-lg border border-blue-200 transition flex items-center gap-1 text-[10px] flex-shrink-0 ml-2 shadow-2xs">
@@ -2440,10 +2619,12 @@ function renderIntegratedMonitoringUI() {
             <span>Buka Docs</span>
           </a>
         </div>
-      `).join('');
+      `;
+      }).join('');
 
       resArea.innerHTML = `
         <div class="space-y-2.5">
+          ${statusBannerHtml}
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
             <div>
               <span class="font-extrabold text-emerald-700 flex items-center gap-1.5 text-xs">
@@ -2468,18 +2649,18 @@ function renderIntegratedMonitoringUI() {
 
           <div class="p-2.5 rounded-xl bg-emerald-50/80 border border-emerald-200 flex items-center justify-between gap-2">
             <div class="text-[11px] text-emerald-800">
-              <strong>Langkah Berikutnya:</strong> Klik tombol <strong>Buat Kipapp</strong> untuk membuat Google Sheets & ekspor PDF otomatis.
+              <strong>Langkah Berikutnya:</strong> Klik tombol <strong>${st && st.hasSavedKipapp && !st.kipappHasChanges ? 'Lihat Kipapp Tersimpan' : (st && st.hasSavedKipapp ? 'Generate Ulang Kipapp' : 'Buat Kipapp')}</strong> untuk membuka atau menyusun Google Sheets Kipapp &amp; PDF.
             </div>
             <button type="button" onclick="executeGenerateKipappDanPdf()" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-xs flex-shrink-0 cursor-pointer active:scale-95">
               <i class="fa-solid fa-table-list"></i>
-              <span>Buat Kipapp Sekarang</span>
+              <span>${st && st.hasSavedKipapp && !st.kipappHasChanges ? 'Buka Hasil Kipapp' : (st && st.hasSavedKipapp ? 'Generate Ulang Kipapp' : 'Buat Kipapp Sekarang')}</span>
             </button>
           </div>
         </div>
       `;
     }
 
-    async function executeGenerateKipappDanPdf(resumeStartIndex = 0) {
+    async function executeGenerateKipappDanPdf(resumeStartIndex = 0, forceRegen = false) {
       if (_isGeneratingKipapp) {
         showToast('Proses pembuatan Kipapp & PDF sedang berjalan. Mohon tunggu...', 'info');
         return;
@@ -2510,8 +2691,22 @@ function renderIntegratedMonitoringUI() {
         return;
       }
 
+      const startIdxNum = Math.max(0, Number(resumeStartIndex) || 0);
+      if (
+        startIdxNum === 0 &&
+        !forceRegen &&
+        isStatusMatchingSelection(_currentGeneratedStatus, targetUser, bulan, tahun) &&
+        _currentGeneratedStatus.hasSavedKipapp &&
+        !_currentGeneratedStatus.kipappHasChanges &&
+        _currentGeneratedStatus.kipappResult
+      ) {
+        showToast('Kipapp & PDF sudah mutakhir dan tidak ada perubahan data. Menampilkan hasil tersimpan.', 'info');
+        renderHasilKipappDanPdfUI(_currentGeneratedStatus.kipappResult, _currentGeneratedStatus);
+        updateDocGenButtonsFromStatus(_currentGeneratedStatus);
+        return;
+      }
+
       const btnKipapp = document.getElementById('btnBuatKipapp');
-      const resArea = document.getElementById('rekapKegiatanResultArea');
 
       _isGeneratingKipapp = true;
       if (btnKipapp) {
@@ -2521,7 +2716,7 @@ function renderIntegratedMonitoringUI() {
 
       const BATCH_SIZE = 4;
       const MAX_RETRIES = 3;
-      let startIndex = Math.max(0, Number(resumeStartIndex) || 0);
+      let startIndex = startIdxNum;
 
       if (startIndex === 0) {
         _accumulatedKipappItems = [];
@@ -2548,7 +2743,8 @@ function renderIntegratedMonitoringUI() {
                 bulan: bulan,
                 tahun: tahun,
                 startIndex: startIndex,
-                batchSize: BATCH_SIZE
+                batchSize: BATCH_SIZE,
+                forceRegen: Boolean(forceRegen)
               });
 
               if (res && res.success && res.data) {
@@ -2569,10 +2765,7 @@ function renderIntegratedMonitoringUI() {
 
           if (!batchSuccess) {
             _isGeneratingKipapp = false;
-            if (btnKipapp) {
-              btnKipapp.disabled = false;
-              btnKipapp.innerHTML = '<i class="fa-solid fa-table-list text-xs"></i><span>Buat Kipapp</span>';
-            }
+            updateDocGenButtonsFromStatus(_currentGeneratedStatus);
             renderBatchErrorUI('kipapp', startIndex, totalItems, lastErrorMessage);
             showToast('Gagal memproses Kipapp & PDF: ' + lastErrorMessage, 'error');
             return;
@@ -2595,25 +2788,32 @@ function renderIntegratedMonitoringUI() {
         }
 
         _isGeneratingKipapp = false;
-        if (btnKipapp) {
-          btnKipapp.disabled = false;
-          btnKipapp.innerHTML = '<i class="fa-solid fa-table-list text-xs"></i><span>Buat Kipapp</span>';
-        }
 
         // Jika pada batch terakhir backend telah mengembalikan full list di res.data.items, gunakan itu, jika tidak gunakan accumulated
         if (_accumulatedKipappData && (!_accumulatedKipappData.items || _accumulatedKipappData.items.length < totalItems)) {
           _accumulatedKipappData.items = _accumulatedKipappItems;
         }
 
-        showToast(_accumulatedKipappData.message || 'Google Sheets Kipapp dan berkas PDF berhasil dibuat!', 'success');
-        renderHasilKipappDanPdfUI(_accumulatedKipappData);
+        if (_accumulatedKipappData && _accumulatedKipappData.generatedStatus) {
+          _currentGeneratedStatus = _accumulatedKipappData.generatedStatus;
+          if (_lastExportReportData && _lastExportReportData.tipe === 'individu') {
+            _lastExportReportData.generatedStatus = _accumulatedKipappData.generatedStatus;
+          }
+        }
 
-      } catch (fatalErr) {
-        _isGeneratingKipapp = false;
-        if (btnKipapp) {
+        if (_currentGeneratedStatus) {
+          updateDocGenButtonsFromStatus(_currentGeneratedStatus);
+        } else if (btnKipapp) {
           btnKipapp.disabled = false;
           btnKipapp.innerHTML = '<i class="fa-solid fa-table-list text-xs"></i><span>Buat Kipapp</span>';
         }
+
+        showToast(_accumulatedKipappData.message || 'Google Sheets Kipapp dan berkas PDF berhasil dibuat!', 'success');
+        renderHasilKipappDanPdfUI(_accumulatedKipappData, _currentGeneratedStatus);
+
+      } catch (fatalErr) {
+        _isGeneratingKipapp = false;
+        updateDocGenButtonsFromStatus(_currentGeneratedStatus);
         renderBatchErrorUI('kipapp', startIndex, totalItems, fatalErr.message);
         showToast('Kesalahan: ' + fatalErr.message, 'error');
       }
@@ -2622,9 +2822,15 @@ function renderIntegratedMonitoringUI() {
     window.executeGenerateDokumenPerKegiatan = executeGenerateDokumenPerKegiatan;
     window.executeGenerateKipappDanPdf = executeGenerateKipappDanPdf;
 
-    function renderHasilKipappDanPdfUI(d) {
+    function renderHasilKipappDanPdfUI(d, statusOpt) {
       const resArea = document.getElementById('rekapKegiatanResultArea');
       if (!resArea) return;
+      resArea.classList.remove('hidden');
+
+      const st = statusOpt || _currentGeneratedStatus;
+      const statusBannerHtml = renderSavedStatusNoticeHtml(st, 'kipapp');
+      const ssIdMatch = String(d.kipappUrl || '').match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+      const xlsxDownloadUrl = ssIdMatch ? `https://docs.google.com/spreadsheets/d/${ssIdMatch[1]}/export?format=xlsx` : '';
 
       const defaultRencanaKinerja = 'Terlaksananya Pelaksanaan Kegiatan Keamanan dan Kebersihan serta Layanan Umum Perkantoran';
       const items = d.items || [];
@@ -2659,12 +2865,13 @@ function renderIntegratedMonitoringUI() {
 
       resArea.innerHTML = `
         <div class="space-y-3">
+          ${statusBannerHtml}
           <!-- Banner Keberhasilan -->
           <div class="p-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div>
               <span class="font-black text-sm flex items-center gap-1.5">
                 <i class="fa-solid fa-circle-check"></i>
-                <span>Kipapp & PDF Berhasil Dibuat / Diperbarui!</span>
+                <span>${d.fromSaved ? 'Kipapp &amp; PDF Tersimpan Siap Digunakan' : 'Kipapp &amp; PDF Berhasil Dibuat / Diperbarui!'}</span>
               </span>
               <p class="text-[10px] text-emerald-100 mt-0.5">
                 Pegawai: <strong>${escapeHtml(d.namaPegawai)}</strong> &bull; Periode: <strong>${escapeHtml(d.periodeStr)}</strong>
@@ -2675,6 +2882,12 @@ function renderIntegratedMonitoringUI() {
                 <a href="${d.kipappUrl}" target="_blank" class="px-3 py-1.5 bg-white text-emerald-800 hover:bg-emerald-50 rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-xs">
                   <i class="fa-solid fa-file-excel text-emerald-600"></i>
                   <span>Buka Google Sheets Kipapp</span>
+                </a>
+              ` : ''}
+              ${xlsxDownloadUrl ? `
+                <a href="${xlsxDownloadUrl}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 bg-emerald-700/80 hover:bg-emerald-800 text-white border border-white/25 rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-xs">
+                  <i class="fa-solid fa-download"></i>
+                  <span>Unduh Excel (.xlsx)</span>
                 </a>
               ` : ''}
             </div>

@@ -1225,7 +1225,7 @@ function formatPhotoDateStr(photo, periodeStr) {
  * untuk mempercepat proses pencarian (mengeliminasi ratusan roundtrip Drive API).
  */
 function getFolderDocCache(folder) {
-  var cache = { byExactName: {}, list: [] };
+  var cache = { byExactName: {}, byId: {}, list: [] };
   if (!folder) return cache;
   try {
     var files = folder.getFiles();
@@ -1235,9 +1235,12 @@ function getFolderDocCache(folder) {
       var mime = f.getMimeType();
       if (mime !== docMime && mime !== 'application/vnd.google-apps.document') continue;
       var fName = f.getName();
+      var fId = f.getId();
       cache.byExactName[fName] = f;
+      if (fId) cache.byId[fId] = f;
       cache.list.push({
         file: f,
+        id: fId,
         name: fName,
         nameAlpha: getAlphaOnly(fName)
       });
@@ -1252,14 +1255,16 @@ function getFolderDocCache(folder) {
  * Membaca seluruh file PDF di folder Bukti Dukung PDF sekaligus ke dalam memori
  */
 function getFolderPdfCache(pdfFolder) {
-  var cache = { byName: {}, list: [] };
+  var cache = { byName: {}, byId: {}, list: [] };
   if (!pdfFolder) return cache;
   try {
     var files = pdfFolder.getFiles();
     while (files.hasNext()) {
       var f = files.next();
       var fName = f.getName();
+      var fId = f.getId();
       cache.byName[fName] = f;
+      if (fId) cache.byId[fId] = f;
       cache.list.push(f);
     }
   } catch (err) {
@@ -1625,6 +1630,775 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
 
 /**
  * ========================================================================
+ * PERSISTENSI ARSIP DOKUMEN TER-GENERATE & DETEKSI PERUBAHAN DATA
+ * ========================================================================
+ */
+var KIPAPP_FORMAT_VERSION = "CAPAIAN_KEGIATAN_v1";
+
+/**
+ * Inisialisasi Sheet DokumenGenerated jika belum ada di Spreadsheet
+ */
+function setupDokumenGeneratedSheet(ss) {
+  if (!ss) ss = getDb();
+  if (!ss) return null;
+
+  var sheetName = (typeof SHEET_NAMES !== 'undefined' && SHEET_NAMES.DOKUMEN_GENERATED) ? SHEET_NAMES.DOKUMEN_GENERATED : 'DokumenGenerated';
+  var sh = findSheet(ss, sheetName);
+  if (!sh) {
+    sh = ss.insertSheet(sheetName);
+    var headers = [
+      "RecordKey", "Tahun", "Bulan", "Username", "NamaPegawai", "UnitKerja", "PeriodeStr",
+      "DocsSignature", "KipappSignature", "KipappFormatVersion",
+      "FolderPegawaiUrl", "FolderBuktiDukungId", "FolderBuktiDukungUrl",
+      "FolderPdfId", "FolderPdfUrl",
+      "KipappFileId", "KipappName", "KipappUrl",
+      "DocItemsJson", "KipappItemsJson", "UpdatedAt", "UpdatedBy"
+    ];
+    sh.appendRow(headers);
+    sh.getRange(1, 1, 1, headers.length)
+      .setBackground("#1e40af")
+      .setFontColor("#ffffff")
+      .setFontWeight("bold");
+    sh.setFrozenRows(1);
+    resetMemoryCache();
+  }
+  return sh;
+}
+
+function getGeneratedRecordKey(usernameOrName, bulan, tahun) {
+  return getAlphaOnly(usernameOrName || '') + '_' + Number(bulan || 0) + '_' + Number(tahun || 0);
+}
+
+function getTaskItemKey(ruangan, kegiatan) {
+  var rawRuang = String(ruangan || '').trim();
+  var hasRuang = Boolean(rawRuang && rawRuang !== '-' && rawRuang !== 'Area Umum' && rawRuang !== 'Umum');
+  return (hasRuang ? getAlphaOnly(rawRuang) : 'umum') + '|' + getAlphaOnly(kegiatan || '');
+}
+
+/**
+ * Menyaring item laporan individu yang memiliki dokumentasi foto (eligible untuk Dokumen & KIPAPP)
+ */
+function buildEligibleItemsFromReport(report) {
+  if (!report) return [];
+  var rawItems = report.items || [];
+  var allPhotos = report.buktiDukung || [];
+  var eligibleItems = [];
+
+  for (var i = 0; i < rawItems.length; i++) {
+    var itm = rawItems[i];
+    var namaTugas = (itm && itm.kegiatan) ? String(itm.kegiatan).trim() : '';
+    if (!namaTugas || isHitungSkorTask(namaTugas)) continue;
+    var photos = findPhotosForTask(allPhotos, namaTugas, itm.ruangan);
+    if (!photos || photos.length === 0) continue;
+    eligibleItems.push({
+      ruangan: itm.ruangan || '',
+      kegiatan: namaTugas,
+      target: itm.target || 0,
+      selesai: itm.selesai !== undefined ? itm.selesai : (itm.target || 0),
+      matchingPhotos: photos
+    });
+  }
+  return eligibleItems;
+}
+
+function computeEligibleDocsSignature(empName, periodeStr, eligibleItems) {
+  var itemSigs = (eligibleItems || []).map(function(it) {
+    return buildDocSignature(it, periodeStr, it.matchingPhotos || []);
+  });
+  return 'SIMPELKU_PREP_v2|' + getAlphaOnly(empName || '') + '|' + periodeStr + '|' + itemSigs.length + '||' + itemSigs.join(';;');
+}
+
+function computeKipappSignature(docsSignature) {
+  if (!docsSignature) return '';
+  return docsSignature + '|FMT:' + KIPAPP_FORMAT_VERSION;
+}
+
+function safeJsonStringifyForSheet(arr) {
+  try {
+    var str = JSON.stringify(arr || []);
+    if (str.length <= 48000) return str;
+    var slim = (arr || []).map(function(it) {
+      return {
+        no: it.no,
+        ruangan: it.ruangan || '',
+        kegiatan: it.kegiatan || it.uraianKegiatan || '',
+        kuantitas: it.kuantitas || 0,
+        docId: it.docId || '',
+        docUrl: it.docUrl || it.linkBuktiDukung || '',
+        docName: it.docName || '',
+        totalFoto: it.totalFoto || 0,
+        docSignature: it.docSignature || '',
+        rencanaKinerja: it.rencanaKinerja || '',
+        tanggalMulai: it.tanggalMulai || '',
+        tanggalSelesai: it.tanggalSelesai || '',
+        progres: it.progres !== undefined ? it.progres : 100,
+        capaian: it.capaian || '',
+        dataDukung: it.dataDukung || it.linkPdf || '',
+        linkBuktiDukung: it.linkBuktiDukung || '',
+        linkPdf: it.linkPdf || ''
+      };
+    });
+    var slimStr = JSON.stringify(slim);
+    return slimStr.length <= 49500 ? slimStr : '[]';
+  } catch (e) {
+    return '[]';
+  }
+}
+
+function parseSheetJsonArray(rawStr) {
+  if (!rawStr) return [];
+  try {
+    var parsed = JSON.parse(String(rawStr));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function findRecordRowInValues(values, selMonth, selYear, username, namaPegawai) {
+  var keyUser = username ? getGeneratedRecordKey(username, selMonth, selYear) : '';
+  var keyName = namaPegawai ? getGeneratedRecordKey(namaPegawai, selMonth, selYear) : '';
+  var uAlpha = getAlphaOnly(username || '');
+  var nAlpha = getAlphaOnly(namaPegawai || '');
+
+  for (var r = 1; r < values.length; r++) {
+    var rKey = String(values[r][0] || '').trim();
+    if ((keyUser && rKey === keyUser) || (keyName && rKey === keyName)) {
+      return r;
+    }
+  }
+
+  for (var r2 = 1; r2 < values.length; r2++) {
+    var row = values[r2];
+    var rYear = Number(row[1] || 0);
+    var rMonth = Number(row[2] || 0);
+    if (rYear !== Number(selYear) || rMonth !== Number(selMonth)) continue;
+    var rUserAlpha = getAlphaOnly(String(row[3] || ''));
+    var rNamaAlpha = getAlphaOnly(String(row[4] || ''));
+    var isMatch =
+      (uAlpha && (rUserAlpha === uAlpha || rNamaAlpha === uAlpha || isUserAliasMatch(rUserAlpha, uAlpha))) ||
+      (nAlpha && (rUserAlpha === nAlpha || rNamaAlpha === nAlpha || isUserAliasMatch(rNamaAlpha, nAlpha)));
+    if (isMatch) return r2;
+  }
+
+  return -1;
+}
+
+function getSavedGeneratedRecord(ss, selMonth, selYear, username, namaPegawai) {
+  if (!ss) ss = getDb();
+  if (!ss) return null;
+
+  var sheetName = (typeof SHEET_NAMES !== 'undefined' && SHEET_NAMES.DOKUMEN_GENERATED) ? SHEET_NAMES.DOKUMEN_GENERATED : 'DokumenGenerated';
+  var sh = findSheet(ss, sheetName);
+  if (!sh) return null;
+
+  var values = sh.getDataRange().getValues();
+  if (!values || values.length < 2) return null;
+
+  var rIdx = findRecordRowInValues(values, selMonth, selYear, username, namaPegawai);
+  if (rIdx < 1) return null;
+
+  var row = values[rIdx];
+  return {
+    rowIndex: rIdx + 1,
+    recordKey: String(row[0] || ''),
+    tahun: Number(row[1] || 0),
+    bulan: Number(row[2] || 0),
+    username: String(row[3] || ''),
+    namaPegawai: String(row[4] || ''),
+    unitKerja: String(row[5] || ''),
+    periodeStr: String(row[6] || ''),
+    docsSignature: String(row[7] || ''),
+    kipappSignature: String(row[8] || ''),
+    kipappFormatVersion: String(row[9] || ''),
+    folderPegawaiUrl: String(row[10] || ''),
+    folderBuktiDukungId: String(row[11] || ''),
+    folderBuktiDukungUrl: String(row[12] || ''),
+    folderPdfId: String(row[13] || ''),
+    folderPdfUrl: String(row[14] || ''),
+    kipappFileId: String(row[15] || ''),
+    kipappName: String(row[16] || ''),
+    kipappUrl: String(row[17] || ''),
+    docItems: parseSheetJsonArray(row[18]),
+    kipappItems: parseSheetJsonArray(row[19]),
+    updatedAt: row[20] ? String(row[20]) : '',
+    updatedBy: String(row[21] || '')
+  };
+}
+
+function upsertSavedGeneratedRecord(ss, rec) {
+  if (!ss) ss = getDb();
+  if (!ss || !rec) return null;
+
+  var sh = setupDokumenGeneratedSheet(ss);
+  if (!sh) return null;
+
+  var selMonth = Number(rec.bulan || 0);
+  var selYear = Number(rec.tahun || 0);
+  var recKey = getGeneratedRecordKey(rec.username || rec.namaPegawai, selMonth, selYear);
+  var nowIso = new Date().toISOString();
+
+  var lock = LockService.getScriptLock();
+  lock.tryLock(15000);
+  try {
+    var values = sh.getDataRange().getValues();
+    var rIdx = findRecordRowInValues(values, selMonth, selYear, rec.username, rec.namaPegawai);
+    var prev = (rIdx >= 1) ? values[rIdx] : null;
+
+    var rowArr = [
+      recKey,
+      selYear,
+      selMonth,
+      rec.username || (prev ? prev[3] : ''),
+      rec.namaPegawai || (prev ? prev[4] : ''),
+      rec.unitKerja || (prev ? prev[5] : ''),
+      rec.periodeStr || (prev ? prev[6] : ''),
+      rec.docsSignature !== undefined ? rec.docsSignature : (prev ? prev[7] : ''),
+      rec.kipappSignature !== undefined ? rec.kipappSignature : (prev ? prev[8] : ''),
+      rec.kipappFormatVersion !== undefined ? rec.kipappFormatVersion : (prev ? prev[9] : ''),
+      rec.folderPegawaiUrl || (prev ? prev[10] : ''),
+      rec.folderBuktiDukungId || (prev ? prev[11] : ''),
+      rec.folderBuktiDukungUrl || (prev ? prev[12] : ''),
+      rec.folderPdfId !== undefined ? rec.folderPdfId : (prev ? prev[13] : ''),
+      rec.folderPdfUrl !== undefined ? rec.folderPdfUrl : (prev ? prev[14] : ''),
+      rec.kipappFileId !== undefined ? rec.kipappFileId : (prev ? prev[15] : ''),
+      rec.kipappName !== undefined ? rec.kipappName : (prev ? prev[16] : ''),
+      rec.kipappUrl !== undefined ? rec.kipappUrl : (prev ? prev[17] : ''),
+      rec.docItems !== undefined ? safeJsonStringifyForSheet(rec.docItems) : (prev ? prev[18] : '[]'),
+      rec.kipappItems !== undefined ? safeJsonStringifyForSheet(rec.kipappItems) : (prev ? prev[19] : '[]'),
+      nowIso,
+      rec.updatedBy || (prev ? prev[21] : '')
+    ];
+
+    if (rIdx >= 1) {
+      sh.getRange(rIdx + 1, 1, 1, rowArr.length).setValues([rowArr]);
+    } else {
+      sh.appendRow(rowArr);
+    }
+    SpreadsheetApp.flush();
+
+    return {
+      recordKey: recKey,
+      tahun: selYear,
+      bulan: selMonth,
+      username: String(rowArr[3] || ''),
+      namaPegawai: String(rowArr[4] || ''),
+      unitKerja: String(rowArr[5] || ''),
+      periodeStr: String(rowArr[6] || ''),
+      docsSignature: String(rowArr[7] || ''),
+      kipappSignature: String(rowArr[8] || ''),
+      kipappFormatVersion: String(rowArr[9] || ''),
+      folderPegawaiUrl: String(rowArr[10] || ''),
+      folderBuktiDukungId: String(rowArr[11] || ''),
+      folderBuktiDukungUrl: String(rowArr[12] || ''),
+      folderPdfId: String(rowArr[13] || ''),
+      folderPdfUrl: String(rowArr[14] || ''),
+      kipappFileId: String(rowArr[15] || ''),
+      kipappName: String(rowArr[16] || ''),
+      kipappUrl: String(rowArr[17] || ''),
+      docItems: parseSheetJsonArray(rowArr[18]),
+      kipappItems: parseSheetJsonArray(rowArr[19]),
+      updatedAt: nowIso,
+      updatedBy: String(rowArr[21] || '')
+    };
+  } finally {
+    try { lock.releaseLock(); } catch (eLock) {}
+  }
+}
+
+/**
+ * Pencarian folder Drive read-only (tidak membuat folder baru)
+ */
+function findChildFolderReadOnly(parentFolder, folderName) {
+  if (!parentFolder || !folderName) return null;
+  var nameClean = String(folderName || '').trim();
+  if (!nameClean) return null;
+  try {
+    var folders = parentFolder.getFoldersByName(nameClean);
+    if (folders.hasNext()) return folders.next();
+  } catch (e) {}
+  return null;
+}
+
+function findExistingRootFolderReadOnly(targetFolderId) {
+  var configuredId = targetFolderId || (typeof GOOGLE_DRIVE_ROOT_FOLDER_ID !== 'undefined' ? GOOGLE_DRIVE_ROOT_FOLDER_ID : '');
+  var fallbackFolderName = (typeof GOOGLE_DRIVE_FALLBACK_FOLDER_NAME !== 'undefined' ? GOOGLE_DRIVE_FALLBACK_FOLDER_NAME : '[SIMPEL-KU] Bukti Dukung Foto');
+
+  if (configuredId) {
+    try {
+      var f = DriveApp.getFolderById(configuredId);
+      if (f && !f.isTrashed()) return f;
+    } catch (e1) {}
+  }
+  try {
+    var existing = DriveApp.getFoldersByName(fallbackFolderName);
+    if (existing.hasNext()) return existing.next();
+  } catch (e2) {}
+  return null;
+}
+
+/**
+ * Penemuan dokumen lama di Google Drive secara read-only jika belum tercatat di sheet DokumenGenerated
+ */
+function discoverLegacyGeneratedOnDrive(ss, report, eligibleItems, selMonth, selYear) {
+  try {
+    var rootFolder = findExistingRootFolderReadOnly(GOOGLE_DRIVE_ROOT_FOLDER_ID);
+    if (!rootFolder) return null;
+
+    var empName = (report.pegawai && report.pegawai.namaPegawai) || '';
+    var username = (report.pegawai && report.pegawai.username) || empName;
+    var unitKerja = (report.pegawai && report.pegawai.unit) || resolveUnitKerja(null, empName, username, null);
+    var namaBulanStr = (report.periode && report.periode.namaBulan) || ('Bulan_' + selMonth);
+    var daysInMonth = (report.periode && report.periode.daysInMonth) || new Date(selYear, selMonth, 0).getDate();
+    var periodeStr = "1–" + daysInMonth + " " + namaBulanStr + " " + selYear;
+
+    var yearFolder = findChildFolderReadOnly(rootFolder, String(selYear));
+    if (!yearFolder) return null;
+    var unitFolder = findChildFolderReadOnly(yearFolder, unitKerja);
+    if (!unitFolder) return null;
+    var monthFolder = findChildFolderReadOnly(unitFolder, namaBulanStr);
+    if (!monthFolder) return null;
+    var employeeFolder = findChildFolderReadOnly(monthFolder, empName);
+    if (!employeeFolder) return null;
+
+    var buktiDukungFolder = findChildFolderReadOnly(employeeFolder, "Bukti Dukung");
+    var pdfFolder = buktiDukungFolder ? findChildFolderReadOnly(buktiDukungFolder, "Bukti Dukung PDF") : null;
+    var kipappFileName = "Kipapp - " + sanitizeFileName(empName) + " - " + namaBulanStr + " " + selYear;
+    var kipappFiles = employeeFolder.getFilesByName(kipappFileName);
+    var kipappFile = kipappFiles.hasNext() ? kipappFiles.next() : null;
+
+    var folderDocCache = buktiDukungFolder ? getFolderDocCache(buktiDukungFolder) : { byExactName: {}, byId: {}, list: [] };
+    var pdfCache = pdfFolder ? getFolderPdfCache(pdfFolder) : { byName: {}, byId: {}, list: [] };
+
+    if ((!folderDocCache.list || folderDocCache.list.length === 0) && !kipappFile) {
+      return null;
+    }
+
+    var tanggalMulaiStr = formatIsoDateYmd(selYear, selMonth, 1);
+    var tanggalSelesaiStr = formatIsoDateYmd(selYear, selMonth, daysInMonth);
+
+    var docItems = [];
+    var kipappItems = [];
+    var allDocsMatch = (eligibleItems.length > 0);
+    var allPdfsMatch = (eligibleItems.length > 0);
+
+    for (var i = 0; i < eligibleItems.length; i++) {
+      var itm = eligibleItems[i];
+      var expectedSig = buildDocSignature(itm, periodeStr, itm.matchingPhotos || []);
+      var dFile = buktiDukungFolder ? findExistingDocFile(buktiDukungFolder, itm.kegiatan, empName, namaBulanStr, selYear, folderDocCache, itm.ruangan) : null;
+      if (!dFile) {
+        allDocsMatch = false;
+        allPdfsMatch = false;
+        continue;
+      }
+
+      var curDesc = '';
+      try { curDesc = dFile.getDescription() || ''; } catch (eDesc) {}
+      if (curDesc !== expectedSig) {
+        allDocsMatch = false;
+      }
+
+      var dUrl = getDriveFileDirectUrl(dFile);
+      var kVal = itm.selesai !== undefined ? itm.selesai : (itm.target || 0);
+      docItems.push({
+        no: i + 1,
+        ruangan: itm.ruangan || '',
+        kegiatan: itm.kegiatan,
+        kuantitas: kVal,
+        target: itm.target || 0,
+        selesai: itm.selesai || 0,
+        docId: dFile.getId(),
+        docUrl: dUrl,
+        docName: dFile.getName(),
+        action: 'unchanged',
+        totalFoto: (itm.matchingPhotos || []).length,
+        docSignature: curDesc || expectedSig
+      });
+
+      var pName = sanitizeFileName(dFile.getName()) + ".pdf";
+      var pFile = pdfCache.byName ? pdfCache.byName[pName] : null;
+      var pUrl = pFile ? getDriveFileDirectUrl(pFile) : '';
+      if (!pFile) {
+        allPdfsMatch = false;
+      } else {
+        try {
+          if (pFile.getLastUpdated().getTime() < dFile.getLastUpdated().getTime()) {
+            allPdfsMatch = false;
+          }
+        } catch (eTs) {}
+      }
+
+      if (kipappFile) {
+        var rowObj = buildKipappItemPayload(itm, kipappItems.length + 1, periodeStr, tanggalMulaiStr, tanggalSelesaiStr, dUrl, pUrl);
+        rowObj.docSignature = curDesc || expectedSig;
+        kipappItems.push(rowObj);
+      }
+    }
+
+    var kipappFormatVer = '';
+    var kipappUrl = '';
+    var kipappId = '';
+    if (kipappFile) {
+      kipappId = kipappFile.getId();
+      kipappUrl = getDriveFileDirectUrl(kipappFile);
+      try {
+        var kSs = SpreadsheetApp.openById(kipappId);
+        var kSheet = kSs.getSheetByName("Capaian Kegiatan");
+        if (kSheet) {
+          var hdr = kSheet.getRange(1, 1, 1, 7).getValues()[0];
+          if (
+            String(hdr[0]) === "Rencana Kinerja" &&
+            String(hdr[1]) === "Tanggal Mulai" &&
+            String(hdr[2]) === "Tanggal Selesai" &&
+            String(hdr[3]) === "Kegiatan" &&
+            String(hdr[4]) === "Progres" &&
+            String(hdr[5]) === "Capaian" &&
+            String(hdr[6]) === "Data Dukung"
+          ) {
+            kipappFormatVer = KIPAPP_FORMAT_VERSION;
+          } else {
+            kipappFormatVer = "LEGACY";
+          }
+        } else {
+          kipappFormatVer = "LEGACY";
+        }
+      } catch (eKip) {
+        kipappFormatVer = "LEGACY";
+      }
+    }
+
+    var currentDocsSig = computeEligibleDocsSignature(empName, periodeStr, eligibleItems);
+    var savedDocsSig = allDocsMatch ? currentDocsSig : ('LEGACY_PARTIAL_' + docItems.length);
+    var savedKipappSig = (kipappFile && allDocsMatch && allPdfsMatch && kipappFormatVer === KIPAPP_FORMAT_VERSION)
+      ? computeKipappSignature(currentDocsSig)
+      : (kipappFile ? 'LEGACY_KIPAPP' : '');
+
+    return upsertSavedGeneratedRecord(ss, {
+      tahun: selYear,
+      bulan: selMonth,
+      username: username,
+      namaPegawai: empName,
+      unitKerja: unitKerja,
+      periodeStr: periodeStr,
+      docsSignature: docItems.length > 0 ? savedDocsSig : '',
+      kipappSignature: savedKipappSig,
+      kipappFormatVersion: kipappFormatVer,
+      folderPegawaiUrl: getDriveFileDirectUrl(employeeFolder),
+      folderBuktiDukungId: buktiDukungFolder ? buktiDukungFolder.getId() : '',
+      folderBuktiDukungUrl: buktiDukungFolder ? getDriveFileDirectUrl(buktiDukungFolder) : '',
+      folderPdfId: pdfFolder ? pdfFolder.getId() : '',
+      folderPdfUrl: pdfFolder ? getDriveFileDirectUrl(pdfFolder) : '',
+      kipappFileId: kipappId,
+      kipappName: kipappFile ? kipappFileName : '',
+      kipappUrl: kipappUrl,
+      docItems: docItems,
+      kipappItems: kipappItems,
+      updatedBy: 'Auto-Discovery Drive'
+    });
+  } catch (err) {
+    Logger.log("discoverLegacyGeneratedOnDrive error: " + err.message);
+    return null;
+  }
+}
+
+/**
+ * Menyusun status dokumen tersimpan & deteksi perubahan berdasarkan data laporan individu saat ini
+ */
+function buildGeneratedStatusForReport(ss, report) {
+  if (!report || !report.pegawai || !report.periode) return null;
+
+  var selMonth = Number(report.periode.bulan || 0);
+  var selYear = Number(report.periode.tahun || 0);
+  var empName = report.pegawai.namaPegawai || report.pegawai.username || '';
+  var username = report.pegawai.username || empName;
+  var unitKerja = report.pegawai.unit || 'Kebersihan';
+  var namaBulanStr = report.periode.namaBulan || ('Bulan_' + selMonth);
+  var daysInMonth = report.periode.daysInMonth || new Date(selYear, selMonth, 0).getDate();
+  var periodeStr = "1–" + daysInMonth + " " + namaBulanStr + " " + selYear;
+
+  var eligibleItems = buildEligibleItemsFromReport(report);
+  var currentDocsSig = eligibleItems.length > 0 ? computeEligibleDocsSignature(empName, periodeStr, eligibleItems) : '';
+  var currentKipappSig = computeKipappSignature(currentDocsSig);
+
+  var rec = getSavedGeneratedRecord(ss, selMonth, selYear, username, empName);
+  if (!rec && eligibleItems.length > 0) {
+    rec = discoverLegacyGeneratedOnDrive(ss, report, eligibleItems, selMonth, selYear);
+  }
+
+  if (!rec || ((!rec.docItems || rec.docItems.length === 0) && !rec.kipappUrl)) {
+    return {
+      username: username,
+      namaPegawai: empName,
+      bulan: selMonth,
+      tahun: selYear,
+      periodeStr: periodeStr,
+      hasEligibleItems: eligibleItems.length > 0,
+      eligibleCount: eligibleItems.length,
+      hasSavedDocs: false,
+      hasSavedKipapp: false,
+      docsHasChanges: eligibleItems.length > 0,
+      kipappHasChanges: eligibleItems.length > 0,
+      hasChanges: eligibleItems.length > 0,
+      changeReason: '',
+      unchangedCount: 0,
+      changedCount: eligibleItems.length,
+      newCount: eligibleItems.length,
+      removedCount: 0,
+      docsResult: null,
+      kipappResult: null
+    };
+  }
+
+  // Verifikasi ringan apakah folder Bukti Dukung & file Kipapp masih ada (tidak dihapus dari Drive)
+  var docsFolderMissing = false;
+  if (rec.folderBuktiDukungId) {
+    try {
+      var bdCheck = DriveApp.getFolderById(rec.folderBuktiDukungId);
+      if (!bdCheck || bdCheck.isTrashed()) docsFolderMissing = true;
+    } catch (eBd) {
+      docsFolderMissing = true;
+    }
+  } else {
+    docsFolderMissing = true;
+  }
+
+  var kipappFileMissing = false;
+  if (rec.kipappFileId) {
+    try {
+      var kfCheck = DriveApp.getFileById(rec.kipappFileId);
+      if (!kfCheck || kfCheck.isTrashed()) kipappFileMissing = true;
+    } catch (eKf) {
+      kipappFileMissing = true;
+    }
+  }
+
+  var savedDocItems = rec.docItems || [];
+  var savedKipappItems = rec.kipappItems || [];
+  var hasSavedDocs = savedDocItems.length > 0 && !docsFolderMissing;
+  var hasSavedKipapp = Boolean(rec.kipappUrl) && !kipappFileMissing;
+
+  // Hitung perbedaan item secara rinci
+  var savedSigByKey = {};
+  var refList = savedDocItems.length > 0 ? savedDocItems : savedKipappItems;
+  for (var s = 0; s < refList.length; s++) {
+    var sIt = refList[s];
+    var rawTaskName = sIt.rawKegiatan || sIt.kegiatan || sIt.uraianKegiatan || '';
+    if (!sIt.rawKegiatan && sIt.ruangan && rawTaskName.indexOf(sIt.ruangan + ' - ') === 0) {
+      rawTaskName = rawTaskName.slice((sIt.ruangan + ' - ').length);
+    }
+    var sKey = getTaskItemKey(sIt.ruangan, rawTaskName);
+    savedSigByKey[sKey] = sIt.docSignature || '';
+  }
+
+  var unchangedCount = 0;
+  var changedCount = 0;
+  var newCount = 0;
+  var seenKeys = {};
+
+  for (var e = 0; e < eligibleItems.length; e++) {
+    var eIt = eligibleItems[e];
+    var eKey = getTaskItemKey(eIt.ruangan, eIt.kegiatan);
+    seenKeys[eKey] = true;
+    var expectedSig = buildDocSignature(eIt, periodeStr, eIt.matchingPhotos || []);
+    if (savedSigByKey[eKey] === undefined) {
+      newCount++;
+    } else if (savedSigByKey[eKey] === expectedSig) {
+      unchangedCount++;
+    } else {
+      changedCount++;
+    }
+  }
+
+  var removedCount = 0;
+  for (var k in savedSigByKey) {
+    if (!seenKeys[k]) removedCount++;
+  }
+
+  var docsHasChanges = !hasSavedDocs || docsFolderMissing || !currentDocsSig || (rec.docsSignature !== currentDocsSig);
+  var kipappHasChanges = !hasSavedKipapp || kipappFileMissing || !currentKipappSig || (rec.kipappFormatVersion !== KIPAPP_FORMAT_VERSION) || (rec.kipappSignature !== currentKipappSig);
+  var hasChanges = docsHasChanges || kipappHasChanges;
+
+  var reasons = [];
+  if (docsFolderMissing) {
+    reasons.push("folder Bukti Dukung tidak ditemukan di Drive");
+  } else if (docsHasChanges) {
+    var totalDiff = changedCount + newCount + removedCount;
+    if (totalDiff > 0) {
+      reasons.push(totalDiff + " kegiatan/foto bukti dukung mengalami perubahan");
+    } else {
+      reasons.push("data kegiatan/dokumen berubah");
+    }
+  } else if (kipappHasChanges) {
+    if (!hasSavedKipapp) {
+      reasons.push("file KIPAPP & PDF belum dibuat");
+    } else if (rec.kipappFormatVersion !== KIPAPP_FORMAT_VERSION) {
+      reasons.push("format KIPAPP diperbarui ke sheet Capaian Kegiatan");
+    } else {
+      reasons.push("data KIPAPP/PDF perlu disinkronkan");
+    }
+  }
+
+  var docsResult = hasSavedDocs ? {
+    namaPegawai: rec.namaPegawai || empName,
+    username: rec.username || username,
+    unitKerja: rec.unitKerja || unitKerja,
+    periodeStr: rec.periodeStr || periodeStr,
+    bulan: selMonth,
+    tahun: selYear,
+    folderBuktiDukungId: rec.folderBuktiDukungId,
+    folderBuktiDukungUrl: rec.folderBuktiDukungUrl,
+    folderPegawaiUrl: rec.folderPegawaiUrl,
+    totalItems: savedDocItems.length,
+    isComplete: true,
+    fromSaved: true,
+    items: savedDocItems
+  } : null;
+
+  var kipappResult = hasSavedKipapp ? {
+    namaPegawai: rec.namaPegawai || empName,
+    periodeStr: rec.periodeStr || periodeStr,
+    kipappName: rec.kipappName,
+    kipappUrl: rec.kipappUrl,
+    folderPdfUrl: rec.folderPdfUrl,
+    folderBuktiDukungUrl: rec.folderBuktiDukungUrl,
+    folderPegawaiUrl: rec.folderPegawaiUrl,
+    totalItems: savedKipappItems.length,
+    totalKegiatan: savedKipappItems.length,
+    isComplete: true,
+    fromSaved: true,
+    items: savedKipappItems
+  } : null;
+
+  return {
+    username: username,
+    namaPegawai: empName,
+    bulan: selMonth,
+    tahun: selYear,
+    periodeStr: periodeStr,
+    hasEligibleItems: eligibleItems.length > 0,
+    eligibleCount: eligibleItems.length,
+    hasSavedDocs: hasSavedDocs,
+    hasSavedKipapp: hasSavedKipapp,
+    docsHasChanges: docsHasChanges,
+    kipappHasChanges: kipappHasChanges,
+    hasChanges: hasChanges,
+    changeReason: reasons.join('; '),
+    unchangedCount: unchangedCount,
+    changedCount: changedCount,
+    newCount: newCount,
+    removedCount: removedCount,
+    updatedAt: rec.updatedAt || '',
+    updatedBy: rec.updatedBy || '',
+    docsResult: docsResult,
+    kipappResult: kipappResult
+  };
+}
+
+/**
+ * Endpoint langsung untuk memeriksa status & mengambil dokumen yang sudah tersimpan
+ */
+function getSavedGeneratedDocuments(token, targetUsername, bulan, tahun) {
+  try {
+    var session = getSessionUser(token);
+    if (!session) {
+      return { success: false, message: "Sesi telah berakhir atau tidak valid. Silakan login kembali." };
+    }
+    var ss = getDb();
+    if (!ss) return { success: false, message: "Koneksi spreadsheet gagal." };
+
+    var now = new Date();
+    var selMonth = bulan ? Number(bulan) : (now.getMonth() + 1);
+    var selYear = tahun ? Number(tahun) : now.getFullYear();
+
+    var repData = getExportLaporanData(token, 'individu', selMonth, selYear, targetUsername, false);
+    if (!repData || !repData.success || !repData.data) {
+      return { success: false, message: (repData && repData.message) ? repData.message : "Gagal memeriksa data pegawai." };
+    }
+
+    var status = buildGeneratedStatusForReport(ss, repData.data);
+    return { success: true, data: status };
+  } catch (err) {
+    return { success: false, message: "Gagal mengambil dokumen tersimpan: " + err.message };
+  }
+}
+
+/**
+ * Helper bersama untuk memastikan Google Docs suatu kegiatan mutakhir tanpa duplikasi
+ */
+function ensureTaskGoogleDoc(buktiDukungFolder, folderDocCache, item, empName, namaBulanStr, selYear, periodeStr, savedDocByKey) {
+  var namaTugas = item.kegiatan || 'Pelaksanaan Tugas';
+  var itemRuangan = item.ruangan || '';
+  var matchingPhotos = item.matchingPhotos || [];
+  var expectedSig = buildDocSignature(item, periodeStr, matchingPhotos);
+
+  // Fast path: jika catatan tersimpan sudah cocok signature-nya & file masih ada di folder Drive
+  if (savedDocByKey && folderDocCache && folderDocCache.byId) {
+    var tKey = getTaskItemKey(itemRuangan, namaTugas);
+    var savedDoc = savedDocByKey[tKey];
+    if (savedDoc && savedDoc.docId && savedDoc.docSignature === expectedSig && folderDocCache.byId[savedDoc.docId]) {
+      return {
+        docFile: folderDocCache.byId[savedDoc.docId],
+        actionStatus: 'unchanged',
+        expectedSig: expectedSig
+      };
+    }
+  }
+
+  var existingDocFile = findExistingDocFile(buktiDukungFolder, namaTugas, empName, namaBulanStr, selYear, folderDocCache, itemRuangan);
+  if (existingDocFile) {
+    var currentSig = '';
+    try { currentSig = existingDocFile.getDescription() || ''; } catch (eDesc) {}
+    if (currentSig === expectedSig) {
+      return {
+        docFile: existingDocFile,
+        actionStatus: 'unchanged',
+        expectedSig: expectedSig
+      };
+    }
+    var docObj = DocumentApp.openById(existingDocFile.getId());
+    buildGoogleDocContent(docObj, item, empName, periodeStr, matchingPhotos);
+    docObj.saveAndClose();
+    try { existingDocFile.setDescription(expectedSig); } catch (eSetDesc) {}
+    return {
+      docFile: existingDocFile,
+      actionStatus: 'updated',
+      expectedSig: expectedSig
+    };
+  }
+
+  var hasRuang = Boolean(itemRuangan && String(itemRuangan).trim() && String(itemRuangan).trim() !== '-' && String(itemRuangan).trim() !== 'Area Umum' && String(itemRuangan).trim() !== 'Umum');
+  var docTitlePrefix = hasRuang ? (sanitizeFileName(itemRuangan) + " - ") : "";
+  var docName = "Bukti Dukung - " + docTitlePrefix + sanitizeFileName(namaTugas) + " - " + cleanStr(empName) + " - " + namaBulanStr + " " + selYear;
+  var newDocObj = DocumentApp.create(docName);
+  buildGoogleDocContent(newDocObj, item, empName, periodeStr, matchingPhotos);
+  newDocObj.saveAndClose();
+
+  var newDocFile = DriveApp.getFileById(newDocObj.getId());
+  try {
+    newDocFile.moveTo(buktiDukungFolder);
+  } catch (eMove) {
+    buktiDukungFolder.addFile(newDocFile);
+    try { DriveApp.getRootFolder().removeFile(newDocFile); } catch (eRem) {}
+  }
+  try { newDocFile.setDescription(expectedSig); } catch (eSetDesc2) {}
+
+  if (folderDocCache) {
+    if (folderDocCache.byExactName) folderDocCache.byExactName[docName] = newDocFile;
+    if (folderDocCache.byId) folderDocCache.byId[newDocFile.getId()] = newDocFile;
+    if (folderDocCache.list) {
+      folderDocCache.list.push({ file: newDocFile, id: newDocFile.getId(), name: docName, nameAlpha: getAlphaOnly(docName) });
+    }
+  }
+
+  return {
+    docFile: newDocFile,
+    actionStatus: 'created',
+    expectedSig: expectedSig
+  };
+}
+
+/**
+ * ========================================================================
  * HELPER PERSIAPAN & CACHE BATCH GENERATE DOKUMEN / KIPAPP
  * Mengeliminasi pembacaan ulang spreadsheet & penelusuran 6 folder Drive di tiap batch
  * ========================================================================
@@ -1664,7 +2438,7 @@ function getOrBuildGeneratePrepData(token, targetUsername, selMonth, selYear, se
     }
   }
 
-  var repData = getExportLaporanData(token, 'individu', selMonth, selYear, targetUsername);
+  var repData = getExportLaporanData(token, 'individu', selMonth, selYear, targetUsername, false);
   if (!repData || !repData.success || !repData.data) {
     return {
       success: false,
@@ -1680,25 +2454,7 @@ function getOrBuildGeneratePrepData(token, targetUsername, selMonth, selYear, se
   var daysInMonth = (report.periode && report.periode.daysInMonth) || new Date(selYear, selMonth, 0).getDate();
   var periodeStr = "1–" + daysInMonth + " " + namaBulanStr + " " + selYear;
 
-  var rawItems = report.items || [];
-  var allPhotos = report.buktiDukung || [];
-
-  // Pasangkan foto satu kali saja untuk setiap kegiatan yang memenuhi syarat
-  var eligibleItems = [];
-  for (var i = 0; i < rawItems.length; i++) {
-    var itm = rawItems[i];
-    var namaTugas = (itm && itm.kegiatan) ? String(itm.kegiatan).trim() : '';
-    if (!namaTugas || isHitungSkorTask(namaTugas)) continue;
-    var photos = findPhotosForTask(allPhotos, namaTugas, itm.ruangan);
-    if (!photos || photos.length === 0) continue;
-    eligibleItems.push({
-      ruangan: itm.ruangan || '',
-      kegiatan: namaTugas,
-      target: itm.target || 0,
-      selesai: itm.selesai !== undefined ? itm.selesai : (itm.target || 0),
-      matchingPhotos: photos
-    });
-  }
+  var eligibleItems = buildEligibleItemsFromReport(report);
 
   if (eligibleItems.length === 0) {
     return {
@@ -1755,13 +2511,80 @@ function getOrBuildGeneratePrepData(token, targetUsername, selMonth, selYear, se
   };
 }
 
+function buildGeneratedStatusFromSavedRec(rec, currentDocsSig, currentKipappSig, eligibleCount) {
+  if (!rec) return null;
+  var savedDocItems = rec.docItems || [];
+  var savedKipappItems = rec.kipappItems || [];
+  var hasSavedDocs = savedDocItems.length > 0 && Boolean(rec.folderBuktiDukungUrl);
+  var hasSavedKipapp = Boolean(rec.kipappUrl);
+
+  var docsHasChanges = !hasSavedDocs || !currentDocsSig || (rec.docsSignature !== currentDocsSig);
+  var kipappHasChanges = !hasSavedKipapp || !currentKipappSig || (rec.kipappFormatVersion !== KIPAPP_FORMAT_VERSION) || (rec.kipappSignature !== currentKipappSig);
+  var hasChanges = docsHasChanges || kipappHasChanges;
+
+  var docsResult = hasSavedDocs ? {
+    namaPegawai: rec.namaPegawai,
+    username: rec.username,
+    unitKerja: rec.unitKerja,
+    periodeStr: rec.periodeStr,
+    bulan: rec.bulan,
+    tahun: rec.tahun,
+    folderBuktiDukungId: rec.folderBuktiDukungId,
+    folderBuktiDukungUrl: rec.folderBuktiDukungUrl,
+    folderPegawaiUrl: rec.folderPegawaiUrl,
+    totalItems: savedDocItems.length,
+    isComplete: true,
+    fromSaved: true,
+    items: savedDocItems
+  } : null;
+
+  var kipappResult = hasSavedKipapp ? {
+    namaPegawai: rec.namaPegawai,
+    periodeStr: rec.periodeStr,
+    kipappName: rec.kipappName,
+    kipappUrl: rec.kipappUrl,
+    folderPdfUrl: rec.folderPdfUrl,
+    folderBuktiDukungUrl: rec.folderBuktiDukungUrl,
+    folderPegawaiUrl: rec.folderPegawaiUrl,
+    totalItems: savedKipappItems.length,
+    totalKegiatan: savedKipappItems.length,
+    isComplete: true,
+    fromSaved: true,
+    items: savedKipappItems
+  } : null;
+
+  return {
+    username: rec.username,
+    namaPegawai: rec.namaPegawai,
+    bulan: rec.bulan,
+    tahun: rec.tahun,
+    periodeStr: rec.periodeStr,
+    hasEligibleItems: eligibleCount > 0,
+    eligibleCount: eligibleCount,
+    hasSavedDocs: hasSavedDocs,
+    hasSavedKipapp: hasSavedKipapp,
+    docsHasChanges: docsHasChanges,
+    kipappHasChanges: kipappHasChanges,
+    hasChanges: hasChanges,
+    changeReason: kipappHasChanges ? (!hasSavedKipapp ? 'file KIPAPP & PDF belum dibuat' : 'data KIPAPP/PDF perlu disinkronkan') : '',
+    unchangedCount: eligibleCount,
+    changedCount: 0,
+    newCount: 0,
+    removedCount: 0,
+    updatedAt: rec.updatedAt || '',
+    updatedBy: rec.updatedBy || '',
+    docsResult: docsResult,
+    kipappResult: kipappResult
+  };
+}
+
 /**
  * ========================================================================
  * BACKEND ACTION: GENERATE REKAPITULASI DOKUMEN PER KEGIATAN (GOOGLE DOCS)
- * Mendukung batch chunking (startIndex & batchSize), signature change detection, dan bebas timeout
+ * Mendukung batch chunking, penyimpanan persisten, dan skip otomatis jika tidak ada perubahan
  * ========================================================================
  */
-function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIndex, batchSize) {
+function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIndex, batchSize, forceRegen) {
   try {
     var session = getSessionUser(token);
     if (!session) {
@@ -1777,6 +2600,7 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
 
     var isBatchMode = (startIndex !== undefined && startIndex !== null);
     var sIdx = isBatchMode ? Math.max(0, Number(startIndex) || 0) : 0;
+    var shouldForce = Boolean(forceRegen === true || forceRegen === 'true');
 
     var prepRes = getOrBuildGeneratePrepData(token, targetUsername, selMonth, selYear, session, (isBatchMode && sIdx > 0), false);
     if (!prepRes || !prepRes.success) {
@@ -1794,11 +2618,60 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
     var items = prep.eligibleItems;
     var buktiDukungFolder = prepRes.buktiDukungFolder;
 
+    var currentDocsSig = computeEligibleDocsSignature(empName, periodeStr, items);
+    var currentKipappSig = computeKipappSignature(currentDocsSig);
+    var savedRec = getSavedGeneratedRecord(ss, selMonth, selYear, prep.username, empName);
+
     var lock = LockService.getScriptLock();
     lock.tryLock(25000);
     try {
       // Inisialisasi cache folder Google Docs sekali saja untuk efisiensi tinggi
       var folderDocCache = getFolderDocCache(buktiDukungFolder);
+
+      // Fast path: jika tidak ada perubahan data dan seluruh file Docs masih ada di Drive, gunakan hasil tersimpan
+      if (sIdx === 0 && !shouldForce && savedRec && savedRec.docsSignature === currentDocsSig && savedRec.docItems && savedRec.docItems.length === items.length) {
+        var allSavedPresent = true;
+        for (var cIdx = 0; cIdx < savedRec.docItems.length; cIdx++) {
+          var sItem = savedRec.docItems[cIdx];
+          if (!sItem || !sItem.docId || !folderDocCache.byId || !folderDocCache.byId[sItem.docId]) {
+            allSavedPresent = false;
+            break;
+          }
+        }
+        if (allSavedPresent) {
+          var reusedItems = savedRec.docItems.map(function(sIt, idx) {
+            var copyIt = {};
+            for (var prop in sIt) { copyIt[prop] = sIt[prop]; }
+            copyIt.no = idx + 1;
+            copyIt.action = 'unchanged';
+            return copyIt;
+          });
+          return {
+            success: true,
+            message: "Dokumen sudah tersimpan & mutakhir (tidak ada perubahan data).",
+            data: {
+              namaPegawai: empName,
+              username: prep.username,
+              unitKerja: unitKerja,
+              periodeStr: periodeStr,
+              bulan: selMonth,
+              tahun: selYear,
+              folderBuktiDukungId: prep.buktiDukungFolderId,
+              folderBuktiDukungUrl: prep.folderBuktiDukungUrl,
+              folderPegawaiUrl: prep.folderPegawaiUrl,
+              totalItems: items.length,
+              startIndex: 0,
+              processedCount: items.length,
+              isComplete: true,
+              nextIndex: null,
+              fromSaved: true,
+              items: reusedItems,
+              errors: [],
+              generatedStatus: buildGeneratedStatusFromSavedRec(savedRec, currentDocsSig, currentKipappSig, items.length)
+            }
+          };
+        }
+      }
 
       // Bersihkan file sisa HITUNG SKOR pada batch pertama jika ada
       if (sIdx === 0 && folderDocCache && folderDocCache.list) {
@@ -1808,7 +2681,18 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
             try {
               docItem.file.setTrashed(true);
               delete folderDocCache.byExactName[docItem.name];
+              if (docItem.id && folderDocCache.byId) delete folderDocCache.byId[docItem.id];
             } catch (eTr) {}
+          }
+        }
+      }
+
+      var savedDocByKey = {};
+      if (savedRec && savedRec.docItems) {
+        for (var sd = 0; sd < savedRec.docItems.length; sd++) {
+          var sdItem = savedRec.docItems[sd];
+          if (sdItem) {
+            savedDocByKey[getTaskItemKey(sdItem.ruangan, sdItem.kegiatan)] = sdItem;
           }
         }
       }
@@ -1833,51 +2717,19 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
         if (!matchingPhotos || matchingPhotos.length === 0) continue;
 
         try {
-          var existingDocFile = findExistingDocFile(buktiDukungFolder, namaTugas, empName, namaBulanStr, selYear, folderDocCache, itemRuangan);
-          var expectedSig = buildDocSignature(item, periodeStr, matchingPhotos);
-          var docObj = null;
-          var docFile = null;
-          var actionStatus = 'updated';
+          var docRes = ensureTaskGoogleDoc(
+            buktiDukungFolder,
+            folderDocCache,
+            item,
+            empName,
+            namaBulanStr,
+            selYear,
+            periodeStr,
+            shouldForce ? null : savedDocByKey
+          );
+          var docFile = docRes.docFile;
+          var cleanDocUrl = getDriveFileDirectUrl(docFile);
 
-          if (existingDocFile) {
-            var currentSig = '';
-            try { currentSig = existingDocFile.getDescription() || ''; } catch (eDesc) {}
-            if (currentSig === expectedSig) {
-              // Dokumen sudah mutakhir, tidak perlu buka/tulis ulang (mempertahankan timestamp untuk Smart PDF Cache)
-              docFile = existingDocFile;
-              actionStatus = 'updated';
-            } else {
-              docObj = DocumentApp.openById(existingDocFile.getId());
-              buildGoogleDocContent(docObj, item, empName, periodeStr, matchingPhotos);
-              docObj.saveAndClose();
-              try { existingDocFile.setDescription(expectedSig); } catch (eSetDesc) {}
-              docFile = existingDocFile;
-              actionStatus = 'updated';
-            }
-          } else {
-            var hasRuang = Boolean(itemRuangan && String(itemRuangan).trim() && String(itemRuangan).trim() !== '-' && String(itemRuangan).trim() !== 'Area Umum' && String(itemRuangan).trim() !== 'Umum');
-            var docTitlePrefix = hasRuang ? (sanitizeFileName(itemRuangan) + " - ") : "";
-            var docName = "Bukti Dukung - " + docTitlePrefix + sanitizeFileName(namaTugas) + " - " + cleanStr(empName) + " - " + namaBulanStr + " " + selYear;
-            docObj = DocumentApp.create(docName);
-            buildGoogleDocContent(docObj, item, empName, periodeStr, matchingPhotos);
-            docObj.saveAndClose();
-
-            docFile = DriveApp.getFileById(docObj.getId());
-            try {
-              docFile.moveTo(buktiDukungFolder);
-            } catch (eMove) {
-              buktiDukungFolder.addFile(docFile);
-              try { DriveApp.getRootFolder().removeFile(docFile); } catch (eRem) {}
-            }
-            try { docFile.setDescription(expectedSig); } catch (eSetDesc2) {}
-            actionStatus = 'created';
-
-            // Daftarkan ke folderDocCache
-            folderDocCache.byExactName[docName] = docFile;
-            folderDocCache.list.push({ file: docFile, name: docName, nameAlpha: getAlphaOnly(docName) });
-          }
-
-          var cleanDocUrl = String(docFile.getUrl() || '').replace(/\\/g, '').trim();
           processedItems.push({
             no: globalIdx + 1,
             ruangan: itemRuangan,
@@ -1888,10 +2740,10 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
             docId: docFile.getId(),
             docUrl: cleanDocUrl,
             docName: docFile.getName(),
-            action: actionStatus,
-            totalFoto: matchingPhotos.length
+            action: docRes.actionStatus,
+            totalFoto: matchingPhotos.length,
+            docSignature: docRes.expectedSig
           });
-
         } catch (eDoc) {
           errors.push("Gagal memproses kegiatan '" + namaTugas + "': " + eDoc.message);
         }
@@ -1905,6 +2757,50 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
       }
 
       var isComplete = (eIdx >= items.length);
+      var generatedStatusSnapshot = null;
+
+      // Pada batch terakhir, simpan catatan lengkap seluruh dokumen ke sheet DokumenGenerated
+      if (isComplete) {
+        var completeDocItems = [];
+        for (var a = 0; a < items.length; a++) {
+          var itAll = items[a];
+          var dFileAll = findExistingDocFile(buktiDukungFolder, itAll.kegiatan, empName, namaBulanStr, selYear, folderDocCache, itAll.ruangan);
+          if (!dFileAll) continue;
+          var expSigAll = buildDocSignature(itAll, periodeStr, itAll.matchingPhotos || []);
+          completeDocItems.push({
+            no: a + 1,
+            ruangan: itAll.ruangan || '',
+            kegiatan: itAll.kegiatan || 'Pelaksanaan Tugas',
+            kuantitas: itAll.selesai !== undefined ? itAll.selesai : (itAll.target || 0),
+            target: itAll.target || 0,
+            selesai: itAll.selesai || 0,
+            docId: dFileAll.getId(),
+            docUrl: getDriveFileDirectUrl(dFileAll),
+            docName: dFileAll.getName(),
+            action: 'unchanged',
+            totalFoto: (itAll.matchingPhotos || []).length,
+            docSignature: expSigAll
+          });
+        }
+
+        if (completeDocItems.length > 0) {
+          var savedNow = upsertSavedGeneratedRecord(ss, {
+            tahun: selYear,
+            bulan: selMonth,
+            username: prep.username,
+            namaPegawai: empName,
+            unitKerja: unitKerja,
+            periodeStr: periodeStr,
+            docsSignature: (completeDocItems.length === items.length) ? currentDocsSig : ('PARTIAL_' + completeDocItems.length),
+            folderPegawaiUrl: prep.folderPegawaiUrl,
+            folderBuktiDukungId: prep.buktiDukungFolderId,
+            folderBuktiDukungUrl: prep.folderBuktiDukungUrl,
+            docItems: completeDocItems,
+            updatedBy: session.namaPegawai || session.username || 'Sistem'
+          });
+          generatedStatusSnapshot = buildGeneratedStatusFromSavedRec(savedNow, currentDocsSig, currentKipappSig, items.length);
+        }
+      }
 
       return {
         success: true,
@@ -1927,7 +2823,8 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
           isComplete: isComplete,
           nextIndex: isComplete ? null : eIdx,
           items: processedItems,
-          errors: errors
+          errors: errors,
+          generatedStatus: generatedStatusSnapshot
         }
       };
     } finally {
@@ -1984,6 +2881,7 @@ function buildKipappItemPayload(item, indexNo, periodeStr, tanggalMulaiStr, tang
     : formatRincianKegiatanNarrative(namaTugas, kuantitas, periodeStr);
   var cleanDocUrl = String(docUrl || '').replace(/\\/g, '').trim();
   var cleanPdfUrl = String(pdfUrl || '').replace(/\\/g, '').trim();
+  var docSignature = buildDocSignature(item, periodeStr, (item && item.matchingPhotos) || []);
 
   return {
     no: indexNo,
@@ -1991,9 +2889,11 @@ function buildKipappItemPayload(item, indexNo, periodeStr, tanggalMulaiStr, tang
     tanggalMulai: tanggalMulaiStr,
     tanggalSelesai: tanggalSelesaiStr,
     kegiatan: kegiatanText,
+    rawKegiatan: namaTugas,
     progres: 100,
     capaian: capaianText,
     dataDukung: cleanPdfUrl,
+    docSignature: docSignature,
     rincianKegiatan: capaianText,
     uraianKegiatan: kegiatanText,
     ruangan: ruangClean,
@@ -2008,10 +2908,10 @@ function buildKipappItemPayload(item, indexNo, periodeStr, tanggalMulaiStr, tang
 /**
  * ========================================================================
  * BACKEND ACTION: BUAT KIPAPP (GOOGLE SHEETS) & EKSPOR PDF OTOMATIS
- * Mendukung batch chunking (startIndex & batchSize), smart PDF caching, dan bebas timeout
+ * Mendukung batch chunking, penyimpanan persisten, dan skip otomatis jika tidak ada perubahan
  * ========================================================================
  */
-function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, batchSize) {
+function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, batchSize, forceRegen) {
   try {
     var session = getSessionUser(token);
     if (!session) {
@@ -2027,6 +2927,7 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
 
     var isBatchMode = (startIndex !== undefined && startIndex !== null);
     var sIdx = isBatchMode ? Math.max(0, Number(startIndex) || 0) : 0;
+    var shouldForce = Boolean(forceRegen === true || forceRegen === 'true');
 
     var prepRes = getOrBuildGeneratePrepData(token, targetUsername, selMonth, selYear, session, (isBatchMode && sIdx > 0), true);
     if (!prepRes || !prepRes.success) {
@@ -2049,12 +2950,76 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
     var buktiDukungFolder = prepRes.buktiDukungFolder;
     var pdfFolder = prepRes.pdfFolder;
 
+    var currentDocsSig = computeEligibleDocsSignature(empName, periodeStr, items);
+    var currentKipappSig = computeKipappSignature(currentDocsSig);
+    var savedRec = getSavedGeneratedRecord(ss, selMonth, selYear, prep.username, empName);
+
     var lock = LockService.getScriptLock();
     lock.tryLock(25000);
     try {
       // Inisialisasi cache folder Google Docs & PDF sekali saja untuk efisiensi tinggi
       var folderDocCache = getFolderDocCache(buktiDukungFolder);
       var pdfCache = getFolderPdfCache(pdfFolder);
+
+      // Fast path: jika KIPAPP & PDF tersimpan cocok dengan data serta format terbaru dan file ada di Drive
+      if (
+        sIdx === 0 &&
+        !shouldForce &&
+        savedRec &&
+        savedRec.kipappSignature === currentKipappSig &&
+        savedRec.kipappFormatVersion === KIPAPP_FORMAT_VERSION &&
+        savedRec.kipappFileId &&
+        savedRec.kipappItems &&
+        savedRec.kipappItems.length === items.length
+      ) {
+        var kipappOk = false;
+        try {
+          var kf = DriveApp.getFileById(savedRec.kipappFileId);
+          kipappOk = Boolean(kf && !kf.isTrashed());
+        } catch (eKf) {
+          kipappOk = false;
+        }
+
+        if (kipappOk) {
+          var allPdfOk = true;
+          for (var pCheck = 0; pCheck < items.length; pCheck++) {
+            var itChk = items[pCheck];
+            var dChk = findExistingDocFile(buktiDukungFolder, itChk.kegiatan, empName, namaBulanStr, selYear, folderDocCache, itChk.ruangan);
+            if (!dChk) { allPdfOk = false; break; }
+            var pChkName = sanitizeFileName(dChk.getName()) + ".pdf";
+            if (!pdfCache.byName || !pdfCache.byName[pChkName]) {
+              allPdfOk = false;
+              break;
+            }
+          }
+
+          if (allPdfOk) {
+            return {
+              success: true,
+              message: "Kipapp & PDF sudah tersimpan dan mutakhir (tidak ada perubahan data).",
+              data: {
+                namaPegawai: empName,
+                periodeStr: periodeStr,
+                kipappName: savedRec.kipappName || ("Kipapp - " + sanitizeFileName(empName) + " - " + namaBulanStr + " " + selYear),
+                kipappUrl: savedRec.kipappUrl,
+                folderPdfUrl: prep.folderPdfUrl || getDriveFileDirectUrl(pdfFolder),
+                folderBuktiDukungUrl: prep.folderBuktiDukungUrl,
+                folderPegawaiUrl: prep.folderPegawaiUrl,
+                totalItems: items.length,
+                startIndex: 0,
+                processedCount: items.length,
+                isComplete: true,
+                nextIndex: null,
+                fromSaved: true,
+                totalKegiatan: savedRec.kipappItems.length,
+                items: savedRec.kipappItems,
+                errors: [],
+                generatedStatus: buildGeneratedStatusFromSavedRec(savedRec, currentDocsSig, currentKipappSig, items.length)
+              }
+            };
+          }
+        }
+      }
 
       // Bersihkan file sisa HITUNG SKOR pada batch pertama jika ada
       if (sIdx === 0) {
@@ -2065,6 +3030,7 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
               try {
                 docItem.file.setTrashed(true);
                 delete folderDocCache.byExactName[docItem.name];
+                if (docItem.id && folderDocCache.byId) delete folderDocCache.byId[docItem.id];
               } catch (eTr) {}
             }
           }
@@ -2082,6 +3048,16 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
         }
       }
 
+      var savedDocByKey = {};
+      if (savedRec && savedRec.docItems) {
+        for (var sd = 0; sd < savedRec.docItems.length; sd++) {
+          var sdItem = savedRec.docItems[sd];
+          if (sdItem) {
+            savedDocByKey[getTaskItemKey(sdItem.ruangan, sdItem.kegiatan)] = sdItem;
+          }
+        }
+      }
+
       // 4. Pengelolaan Slice Batch
       var bSize = isBatchMode ? Math.max(1, Number(batchSize) || 4) : items.length;
       var eIdx = Math.min(items.length, sIdx + bSize);
@@ -2091,48 +3067,33 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
       var processedResults = [];
       var pdfErrors = [];
 
-      // Proses konversi PDF untuk batch saat ini
+      // Proses konversi PDF untuk batch saat ini (otomatis memperbarui Doc jika konten berubah)
       for (var i = 0; i < itemsToProcess.length; i++) {
         var item = itemsToProcess[i];
         var globalIdx = sIdx + i;
         var namaTugas = item.kegiatan || 'Pelaksanaan Tugas';
-        var itemRuangan = item.ruangan || '';
 
         if (isHitungSkorTask(namaTugas)) continue;
 
         var matchingPhotos = item.matchingPhotos || [];
         if (!matchingPhotos || matchingPhotos.length === 0) continue;
 
-        var hasRuang = Boolean(itemRuangan && String(itemRuangan).trim() && String(itemRuangan).trim() !== '-' && String(itemRuangan).trim() !== 'Area Umum' && String(itemRuangan).trim() !== 'Umum');
-        var itmRuangClean = hasRuang ? String(itemRuangan).trim() : '';
-
-        var docFile = findExistingDocFile(buktiDukungFolder, namaTugas, empName, namaBulanStr, selYear, folderDocCache, itemRuangan);
-
-        // Jika file Doc belum ada, buat langsung
-        if (!docFile) {
-          try {
-            var docTitlePrefix = hasRuang ? (sanitizeFileName(itmRuangClean) + " - ") : "";
-            var docName = "Bukti Dukung - " + docTitlePrefix + sanitizeFileName(namaTugas) + " - " + cleanStr(empName) + " - " + namaBulanStr + " " + selYear;
-            var docObj = DocumentApp.create(docName);
-            buildGoogleDocContent(docObj, item, empName, periodeStr, matchingPhotos);
-            docObj.saveAndClose();
-
-            var expectedSig = buildDocSignature(item, periodeStr, matchingPhotos);
-            docFile = DriveApp.getFileById(docObj.getId());
-            try {
-              docFile.moveTo(buktiDukungFolder);
-            } catch (eMove) {
-              buktiDukungFolder.addFile(docFile);
-              try { DriveApp.getRootFolder().removeFile(docFile); } catch (eRem) {}
-            }
-            try { docFile.setDescription(expectedSig); } catch (eDescNew) {}
-
-            folderDocCache.byExactName[docName] = docFile;
-            folderDocCache.list.push({ file: docFile, name: docName, nameAlpha: getAlphaOnly(docName) });
-          } catch (eCreateDoc) {
-            pdfErrors.push("Gagal membuat Google Doc untuk " + namaTugas + ": " + eCreateDoc.message);
-            continue;
-          }
+        var docFile = null;
+        try {
+          var docRes = ensureTaskGoogleDoc(
+            buktiDukungFolder,
+            folderDocCache,
+            item,
+            empName,
+            namaBulanStr,
+            selYear,
+            periodeStr,
+            shouldForce ? null : savedDocByKey
+          );
+          docFile = docRes.docFile;
+        } catch (eCreateDoc) {
+          pdfErrors.push("Gagal menyiapkan Google Doc untuk " + namaTugas + ": " + eCreateDoc.message);
+          continue;
         }
 
         var cleanDocUrl = getDriveFileDirectUrl(docFile);
@@ -2182,11 +3143,13 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
 
       var kipappFileName = "Kipapp - " + sanitizeFileName(empName) + " - " + namaBulanStr + " " + selYear;
       var kipappSs = null;
+      var generatedStatusSnapshot = null;
 
       // 5. Buat / Perbarui Spreadsheet Kipapp (Hanya saat batch terakhir atau non-batch mode)
       if (isLastBatch) {
         var tableRows = [];
         var fullResults = [];
+        var completeDocItems = [];
 
         for (var k = 0; k < items.length; k++) {
           var itm = items[k];
@@ -2197,6 +3160,24 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
 
           var dFile = findExistingDocFile(buktiDukungFolder, tTask, empName, namaBulanStr, selYear, folderDocCache, itm.ruangan);
           var dUrl = getDriveFileDirectUrl(dFile);
+          var expSig = buildDocSignature(itm, periodeStr, itm.matchingPhotos || []);
+
+          if (dFile) {
+            completeDocItems.push({
+              no: completeDocItems.length + 1,
+              ruangan: itm.ruangan || '',
+              kegiatan: tTask,
+              kuantitas: itm.selesai !== undefined ? itm.selesai : (itm.target || 0),
+              target: itm.target || 0,
+              selesai: itm.selesai || 0,
+              docId: dFile.getId(),
+              docUrl: dUrl,
+              docName: dFile.getName(),
+              action: 'unchanged',
+              totalFoto: (itm.matchingPhotos || []).length,
+              docSignature: expSig
+            });
+          }
 
           var pName = (dFile ? sanitizeFileName(dFile.getName()) : sanitizeFileName(tUraian)) + ".pdf";
           var pFile = pdfCache.byName ? pdfCache.byName[pName] : null;
@@ -2321,6 +3302,34 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
         }
 
         SpreadsheetApp.flush();
+
+        var finalKipappUrl = kipappSs ? String(kipappSs.getUrl() || '').replace(/\\/g, '').trim() : '';
+        var finalPdfFolderUrl = prep.folderPdfUrl || getDriveFileDirectUrl(pdfFolder);
+        var hasCompletePdfs = (pdfErrors.length === 0) && (fullResults.length === items.length) && fullResults.every(function(rIt) { return Boolean(rIt.dataDukung); });
+
+        var savedKipappRec = upsertSavedGeneratedRecord(ss, {
+          tahun: selYear,
+          bulan: selMonth,
+          username: prep.username,
+          namaPegawai: empName,
+          unitKerja: unitKerja,
+          periodeStr: periodeStr,
+          docsSignature: (completeDocItems.length === items.length) ? currentDocsSig : ('PARTIAL_' + completeDocItems.length),
+          kipappSignature: hasCompletePdfs ? currentKipappSig : ('PARTIAL_KIPAPP_' + fullResults.length),
+          kipappFormatVersion: KIPAPP_FORMAT_VERSION,
+          folderPegawaiUrl: prep.folderPegawaiUrl,
+          folderBuktiDukungId: prep.buktiDukungFolderId,
+          folderBuktiDukungUrl: prep.folderBuktiDukungUrl,
+          folderPdfId: prep.pdfFolderId || (pdfFolder ? pdfFolder.getId() : ''),
+          folderPdfUrl: finalPdfFolderUrl,
+          kipappFileId: kipappSs ? kipappSs.getId() : '',
+          kipappName: kipappFileName,
+          kipappUrl: finalKipappUrl,
+          docItems: completeDocItems,
+          kipappItems: fullResults,
+          updatedBy: session.namaPegawai || session.username || 'Sistem'
+        });
+        generatedStatusSnapshot = buildGeneratedStatusFromSavedRec(savedKipappRec, currentDocsSig, currentKipappSig, items.length);
       }
 
       var cleanKipappUrl = kipappSs ? String(kipappSs.getUrl() || '').replace(/\\/g, '').trim() : '';
@@ -2345,7 +3354,8 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
           nextIndex: isLastBatch ? null : eIdx,
           totalKegiatan: processedResults.length,
           items: processedResults,
-          errors: pdfErrors
+          errors: pdfErrors,
+          generatedStatus: generatedStatusSnapshot
         }
       };
     } finally {

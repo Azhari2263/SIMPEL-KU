@@ -904,7 +904,7 @@ function getBuktiDukungForExport(ss, selectedMonth, selectedYear, targetUser, ti
   }
 }
 
-function getExportLaporanData(token, tipe, bulan, tahun, targetUsername) {
+function getExportLaporanData(token, tipe, bulan, tahun, targetUsername, includeGeneratedStatus) {
   try {
     const session = getSessionUser(token);
     if (!session) {
@@ -1122,34 +1122,46 @@ function getExportLaporanData(token, tipe, bulan, tahun, targetUsername) {
       const totalBelum = Math.max(0, totalTarget - totalSelesai);
       const persen = (totalTarget > 0 && !isNaN(totalTarget)) ? Math.round((totalSelesai / totalTarget) * 100) : 0;
 
+      const reportDataObj = {
+        tipe: 'individu',
+        pegawai: {
+          namaPegawai: targetUser.namaPegawai,
+          username: targetUser.username,
+          unit: empUnit,
+          role: targetUser.role || ('Petugas ' + empUnit)
+        },
+        periode: {
+          bulan: selectedMonth,
+          tahun: selectedYear,
+          namaBulan: namaBulanStr,
+          labelPeriode: namaBulanStr + " " + selectedYear,
+          daysInMonth: daysInMonth
+        },
+        summary: {
+          totalTarget: totalTarget,
+          totalSelesai: totalSelesai,
+          totalBelum: totalBelum,
+          persen: persen,
+          status: persen >= 90 ? 'Optimal' : (persen >= 70 ? 'Cukup' : 'Perlu Perhatian')
+        },
+        jadwalShift: jadwalSatpam,
+        items: itemsList,
+        buktiDukung: getBuktiDukungForExport(ss, selectedMonth, selectedYear, targetUser, 'individu')
+      };
+
+      if (includeGeneratedStatus === true || includeGeneratedStatus === 'true') {
+        try {
+          if (typeof buildGeneratedStatusForReport === 'function') {
+            reportDataObj.generatedStatus = buildGeneratedStatusForReport(ss, reportDataObj);
+          }
+        } catch (eGenStatus) {
+          Logger.log("buildGeneratedStatusForReport error: " + eGenStatus.message);
+        }
+      }
+
       return {
         success: true,
-        data: {
-          tipe: 'individu',
-          pegawai: {
-            namaPegawai: targetUser.namaPegawai,
-            username: targetUser.username,
-            unit: empUnit,
-            role: targetUser.role || ('Petugas ' + empUnit)
-          },
-          periode: {
-            bulan: selectedMonth,
-            tahun: selectedYear,
-            namaBulan: namaBulanStr,
-            labelPeriode: namaBulanStr + " " + selectedYear,
-            daysInMonth: daysInMonth
-          },
-          summary: {
-            totalTarget: totalTarget,
-            totalSelesai: totalSelesai,
-            totalBelum: totalBelum,
-            persen: persen,
-            status: persen >= 90 ? 'Optimal' : (persen >= 70 ? 'Cukup' : 'Perlu Perhatian')
-          },
-          jadwalShift: jadwalSatpam,
-          items: itemsList,
-          buktiDukung: getBuktiDukungForExport(ss, selectedMonth, selectedYear, targetUser, 'individu')
-        }
+        data: reportDataObj
       };
     }
   } catch (err) {

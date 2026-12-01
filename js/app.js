@@ -83,11 +83,13 @@
             const t2 = params.petugas2 ? params.petugas2.tanggal : (params.tanggal2 || params.tanggal || params.dayNum);
             runner.swapSecurityShift(params.token, p1, p2, t1, t2, params.bulan, params.tahun);
           } else if (action === 'getExportLaporanData') {
-            runner.getExportLaporanData(params.token, params.tipe, params.bulan, params.tahun, params.username || params.targetUsername);
+            runner.getExportLaporanData(params.token, params.tipe, params.bulan, params.tahun, params.username || params.targetUsername, params.includeGeneratedStatus);
+          } else if (action === 'getSavedGeneratedDocuments') {
+            runner.getSavedGeneratedDocuments(params.token, params.targetUsername || params.username, params.bulan, params.tahun);
           } else if (action === 'generateDokumenPerKegiatan') {
-            runner.generateDokumenPerKegiatan(params.token, params.targetUsername || params.username, params.bulan, params.tahun, params.startIndex, params.batchSize);
+            runner.generateDokumenPerKegiatan(params.token, params.targetUsername || params.username, params.bulan, params.tahun, params.startIndex, params.batchSize, params.forceRegen);
           } else if (action === 'generateKipappDanPdf') {
-            runner.generateKipappDanPdf(params.token, params.targetUsername || params.username, params.bulan, params.tahun, params.startIndex, params.batchSize);
+            runner.generateKipappDanPdf(params.token, params.targetUsername || params.username, params.bulan, params.tahun, params.startIndex, params.batchSize, params.forceRegen);
           } else if (action === 'uploadBuktiDukung') {
             runner.uploadBuktiDukungFoto(params.token, params);
           } else if (action === 'updateSupervisorChecklist') {
