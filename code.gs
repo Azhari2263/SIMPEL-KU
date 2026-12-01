@@ -2851,6 +2851,7 @@ function getOrBuildGeneratePrepData(token, targetUsername, selMonth, selYear, se
             pFolder = DriveApp.getFolderById(cachedPrep.pdfFolderId);
           } else {
             pFolder = getOrCreateChildFolder(bdFolder, "Bukti Dukung PDF", true);
+            try { pFolder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (eShareP) {}
             cachedPrep.pdfFolderId = pFolder.getId();
             cachedPrep.folderPdfUrl = String(pFolder.getUrl() || '').replace(/\\/g, '').trim();
             putScriptCacheData(prepCacheKey, cachedPrep, 300);
@@ -3147,6 +3148,69 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
   }
 }
 
+var KIPAPP_RENCANA_KINERJA = "Terlaksananya Pelaksanaan Kegiatan Keamanan dan Kebersihan serta Layanan Umum Perkantoran";
+
+/**
+ * Format tanggal ISO YYYY-MM-DD dari komponen tahun, bulan (1-12), dan tanggal
+ */
+function formatIsoDateYmd(year, month, day) {
+  var mStr = month < 10 ? ('0' + month) : String(month);
+  var dStr = day < 10 ? ('0' + day) : String(day);
+  return year + '-' + mStr + '-' + dStr;
+}
+
+/**
+ * Mengambil URL langsung file Google Drive secara aman
+ */
+function getDriveFileDirectUrl(fileObj) {
+  if (!fileObj) return '';
+  var url = '';
+  try { url = fileObj.getUrl(); } catch (eUrl) {}
+  if (!url) {
+    try {
+      var fId = fileObj.getId();
+      if (fId) url = "https://drive.google.com/file/d/" + fId + "/view";
+    } catch (eId) {}
+  }
+  return String(url || '').replace(/\\/g, '').trim();
+}
+
+/**
+ * Menyusun objek data baris KIPAPP sesuai format sheet "Capaian Kegiatan"
+ */
+function buildKipappItemPayload(item, indexNo, periodeStr, tanggalMulaiStr, tanggalSelesaiStr, docUrl, pdfUrl) {
+  var namaTugas = (item && item.kegiatan) ? String(item.kegiatan) : 'Pelaksanaan Tugas';
+  var rawRuangan = (item && item.ruangan) ? String(item.ruangan).trim() : '';
+  var hasRuang = Boolean(rawRuangan && rawRuangan !== '-' && rawRuangan !== 'Area Umum' && rawRuangan !== 'Umum');
+  var ruangClean = hasRuang ? rawRuangan : '';
+  var kegiatanText = ruangClean ? (ruangClean + " - " + namaTugas) : namaTugas;
+  var kuantitas = (item && item.selesai !== undefined) ? item.selesai : ((item && item.target) || 0);
+  var capaianText = ruangClean
+    ? ("Terlaksananya " + convertVerbsToNouns(namaTugas) + " pada " + ruangClean + " sebanyak " + kuantitas + " kali selama periode " + periodeStr + ".")
+    : formatRincianKegiatanNarrative(namaTugas, kuantitas, periodeStr);
+  var cleanDocUrl = String(docUrl || '').replace(/\\/g, '').trim();
+  var cleanPdfUrl = String(pdfUrl || '').replace(/\\/g, '').trim();
+
+  return {
+    no: indexNo,
+    rencanaKinerja: KIPAPP_RENCANA_KINERJA,
+    tanggalMulai: tanggalMulaiStr,
+    tanggalSelesai: tanggalSelesaiStr,
+    kegiatan: kegiatanText,
+    progres: 100,
+    capaian: capaianText,
+    dataDukung: cleanPdfUrl,
+    rincianKegiatan: capaianText,
+    uraianKegiatan: kegiatanText,
+    ruangan: ruangClean,
+    satuan: "Kegiatan",
+    kuantitas: kuantitas,
+    linkBuktiDukung: cleanDocUrl,
+    linkPdf: cleanPdfUrl,
+    tanggalPelaksanaan: periodeStr
+  };
+}
+
 /**
  * ========================================================================
  * BACKEND ACTION: BUAT KIPAPP (GOOGLE SHEETS) & EKSPOR PDF OTOMATIS
@@ -3182,7 +3246,10 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
     var empName = prep.empName;
     var unitKerja = prep.unitKerja;
     var namaBulanStr = prep.namaBulanStr;
+    var daysInMonth = prep.daysInMonth || new Date(selYear, selMonth, 0).getDate();
     var periodeStr = prep.periodeStr;
+    var tanggalMulaiStr = formatIsoDateYmd(selYear, selMonth, 1);
+    var tanggalSelesaiStr = formatIsoDateYmd(selYear, selMonth, daysInMonth);
     var items = prep.eligibleItems;
     var employeeFolder = prepRes.employeeFolder;
     var buktiDukungFolder = prepRes.buktiDukungFolder;
@@ -3241,12 +3308,9 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
 
         var matchingPhotos = item.matchingPhotos || [];
         if (!matchingPhotos || matchingPhotos.length === 0) continue;
-        var kuantitas = item.selesai !== undefined ? item.selesai : (item.target || 0);
+
         var hasRuang = Boolean(itemRuangan && String(itemRuangan).trim() && String(itemRuangan).trim() !== '-' && String(itemRuangan).trim() !== 'Area Umum' && String(itemRuangan).trim() !== 'Umum');
         var itmRuangClean = hasRuang ? String(itemRuangan).trim() : '';
-        var rincianNarasi = hasRuang
-          ? ("Terlaksananya " + convertVerbsToNouns(namaTugas) + " pada " + itmRuangClean + " sebanyak " + kuantitas + " kali selama periode " + periodeStr + ".")
-          : formatRincianKegiatanNarrative(namaTugas, kuantitas, periodeStr);
 
         var docFile = findExistingDocFile(buktiDukungFolder, namaTugas, empName, namaBulanStr, selYear, folderDocCache, itemRuangan);
 
@@ -3277,8 +3341,7 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
           }
         }
 
-        var docUrl = docFile.getUrl();
-        var cleanDocUrl = String(docUrl || '').replace(/\\/g, '').trim();
+        var cleanDocUrl = getDriveFileDirectUrl(docFile);
         var pdfName = sanitizeFileName(docFile.getName()) + ".pdf";
         var pdfUrl = '';
 
@@ -3291,10 +3354,11 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
             var pdfUpdated = existingPdf.getLastUpdated().getTime();
             var docUpdated = docFile.getLastUpdated().getTime();
             if (pdfUpdated >= docUpdated) {
-              pdfUrl = existingPdf.getUrl();
+              pdfUrl = getDriveFileDirectUrl(existingPdf);
               needsExport = false;
             } else {
               try { existingPdf.setTrashed(true); } catch (eTrash) {}
+              if (pdfCache.byName) delete pdfCache.byName[pdfName];
             }
           } catch (eCheck) {
             needsExport = true;
@@ -3306,30 +3370,20 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
             var pdfBlob = docFile.getAs('application/pdf');
             pdfBlob.setName(pdfName);
 
-            var pdfFile = pdfFolder.createFile(pdfBlob);
-            pdfUrl = pdfFile.getUrl();
+            var exportedPdfFile = pdfFolder.createFile(pdfBlob);
+            pdfUrl = getDriveFileDirectUrl(exportedPdfFile);
             if (pdfCache.byName) {
-              pdfCache.byName[pdfName] = pdfFile;
+              pdfCache.byName[pdfName] = exportedPdfFile;
             }
           } catch (ePdf) {
             pdfErrors.push("Ekspor PDF untuk '" + namaTugas + "' gagal: " + ePdf.message);
-            pdfUrl = docUrl; // Fallback ke Doc URL jika PDF gagal
+            pdfUrl = '';
           }
         }
 
-        var cleanPdfUrl = String(pdfUrl || '').replace(/\\/g, '').trim();
-
-        processedResults.push({
-          no: globalIdx + 1,
-          rincianKegiatan: rincianNarasi,
-          uraianKegiatan: hasRuang ? (itmRuangClean + " - " + namaTugas) : namaTugas,
-          ruangan: itmRuangClean,
-          satuan: "Kegiatan",
-          kuantitas: kuantitas,
-          linkBuktiDukung: cleanDocUrl,
-          linkPdf: cleanPdfUrl,
-          tanggalPelaksanaan: periodeStr
-        });
+        processedResults.push(
+          buildKipappItemPayload(item, globalIdx + 1, periodeStr, tanggalMulaiStr, tanggalSelesaiStr, cleanDocUrl, pdfUrl)
+        );
       }
 
       var kipappFileName = "Kipapp - " + sanitizeFileName(empName) + " - " + namaBulanStr + " " + selYear;
@@ -3346,42 +3400,33 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
           if (isHitungSkorTask(tTask)) continue;
           var itmRuang = (itm.ruangan && itm.ruangan !== '-' && itm.ruangan !== 'Area Umum' && itm.ruangan !== 'Umum') ? String(itm.ruangan).trim() : '';
           var tUraian = itmRuang ? (itmRuang + " - " + tTask) : tTask;
-          var tKuantitas = itm.selesai !== undefined ? itm.selesai : (itm.target || 0);
-          var tNarasi = itmRuang
-            ? ("Terlaksananya " + convertVerbsToNouns(tTask) + " pada " + itmRuang + " sebanyak " + tKuantitas + " kali selama periode " + periodeStr + ".")
-            : formatRincianKegiatanNarrative(tTask, tKuantitas, periodeStr);
 
           var dFile = findExistingDocFile(buktiDukungFolder, tTask, empName, namaBulanStr, selYear, folderDocCache, itm.ruangan);
-          var dUrl = dFile ? String(dFile.getUrl() || '').replace(/\\/g, '').trim() : '';
+          var dUrl = getDriveFileDirectUrl(dFile);
 
           var pName = (dFile ? sanitizeFileName(dFile.getName()) : sanitizeFileName(tUraian)) + ".pdf";
           var pFile = pdfCache.byName ? pdfCache.byName[pName] : null;
-          var pUrl = pFile ? String(pFile.getUrl() || '').replace(/\\/g, '').trim() : '';
+          var pUrl = getDriveFileDirectUrl(pFile);
 
-          var formulaDoc = dUrl ? ('=HYPERLINK("' + dUrl + '"; "Buka Dokumen")') : '-';
-          var formulaPdf = (pUrl && pUrl !== '-') ? ('=HYPERLINK("' + pUrl + '"; "Buka PDF")') : '-';
+          var rowObj = buildKipappItemPayload(
+            itm,
+            fullResults.length + 1,
+            periodeStr,
+            tanggalMulaiStr,
+            tanggalSelesaiStr,
+            dUrl,
+            pUrl
+          );
 
-          fullResults.push({
-            no: k + 1,
-            rincianKegiatan: tNarasi,
-            uraianKegiatan: tUraian,
-            ruangan: itmRuang,
-            satuan: "Kegiatan",
-            kuantitas: tKuantitas,
-            linkBuktiDukung: dUrl,
-            linkPdf: pUrl,
-            tanggalPelaksanaan: periodeStr
-          });
-
+          fullResults.push(rowObj);
           tableRows.push([
-            k + 1,
-            tNarasi,
-            tUraian,
-            "Kegiatan",
-            tKuantitas,
-            formulaDoc,
-            formulaPdf,
-            periodeStr
+            rowObj.rencanaKinerja,
+            rowObj.tanggalMulai,
+            rowObj.tanggalSelesai,
+            rowObj.kegiatan,
+            rowObj.progres,
+            rowObj.capaian,
+            rowObj.dataDukung
           ]);
         }
 
@@ -3407,82 +3452,78 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
 
         try {
           kipappSs.setSpreadsheetLocale('id_ID');
+          kipappSs.setSpreadsheetTimeZone(Session.getScriptTimeZone() || 'Asia/Jakarta');
         } catch (eLoc) {}
 
         var kipappSheet = kipappSs.getSheets()[0];
-        kipappSheet.setName("Kipapp " + namaBulanStr + " " + selYear);
+        if (kipappSheet.getName() !== "Capaian Kegiatan") {
+          var dupSheet = kipappSs.getSheetByName("Capaian Kegiatan");
+          if (dupSheet && dupSheet.getSheetId() !== kipappSheet.getSheetId()) {
+            kipappSs.deleteSheet(dupSheet);
+          }
+          kipappSheet.setName("Capaian Kegiatan");
+        }
         kipappSheet.clear();
 
-        // Judul & Metadata
-        kipappSheet.getRange(1, 1).setValue("REKAPITULASI BUKTI DUKUNG DAN KIPAPP PEGAWAI").setFontSize(13).setFontWeight("bold");
-        kipappSheet.getRange(2, 1).setValue("BADAN PUSAT STATISTIK PROVINSI KALIMANTAN BARAT").setFontSize(11).setFontWeight("bold").setFontColor("#1e40af");
-        kipappSheet.getRange(3, 1).setValue("Nama Pegawai: " + empName + " | Unit Kerja: " + unitKerja + " | Periode: " + periodeStr).setFontSize(10).setFontStyle("italic").setFontColor("#475569");
-
-        // Header Kolom (Baris 5)
+        // Header Kolom (Baris 1) sesuai format Template_Input_KIP_App.xlsx
         var headers = [
-          "No",
-          "Rincian Kegiatan",
-          "Uraian Kegiatan",
-          "Satuan",
-          "Kuantitas",
-          "Link Bukti Dukung (Google Docs)",
-          "Link PDF",
-          "Tanggal Pelaksanaan"
+          "Rencana Kinerja",
+          "Tanggal Mulai",
+          "Tanggal Selesai",
+          "Kegiatan",
+          "Progres",
+          "Capaian",
+          "Data Dukung"
         ];
 
-        kipappSheet.getRange(5, 1, 1, headers.length)
+        kipappSheet.getRange(1, 1, 1, headers.length)
           .setValues([headers])
-          .setBackground("#1e40af")
-          .setFontColor("#ffffff")
+          .setFontFamily("Calibri")
+          .setFontSize(11)
+          .setFontColor("#000000")
           .setFontWeight("bold")
           .setHorizontalAlignment("center")
           .setVerticalAlignment("middle");
 
-        kipappSheet.setRowHeight(5, 30);
-        kipappSheet.setFrozenRows(5);
+        kipappSheet.setRowHeight(1, 24);
+        kipappSheet.setFrozenRows(1);
 
-        // Isi Baris Data dengan operasi batch (tanpa loop pemanggilan API per baris)
+        // Format Lebar Kolom
+        kipappSheet.setColumnWidth(1, 320);  // Rencana Kinerja
+        kipappSheet.setColumnWidth(2, 115);  // Tanggal Mulai
+        kipappSheet.setColumnWidth(3, 120);  // Tanggal Selesai
+        kipappSheet.setColumnWidth(4, 340);  // Kegiatan
+        kipappSheet.setColumnWidth(5, 85);   // Progres
+        kipappSheet.setColumnWidth(6, 380);  // Capaian
+        kipappSheet.setColumnWidth(7, 340);  // Data Dukung
+
+        // Isi Baris Data mulai Baris 2 dengan operasi batch
         if (tableRows.length > 0) {
-          var dataRange = kipappSheet.getRange(6, 1, tableRows.length, headers.length);
+          var dataRange = kipappSheet.getRange(2, 1, tableRows.length, headers.length);
           dataRange.setValues(tableRows);
+          dataRange.setFontFamily("Calibri");
+          dataRange.setFontSize(11);
+          dataRange.setFontColor("#000000");
           dataRange.setVerticalAlignment("middle");
-          dataRange.setFontSize(10);
 
-          // Format Lebar Kolom
-          kipappSheet.setColumnWidth(1, 45);   // No
-          kipappSheet.setColumnWidth(2, 360);  // Rincian Kegiatan
-          kipappSheet.setColumnWidth(3, 280);  // Uraian Kegiatan
-          kipappSheet.setColumnWidth(4, 85);   // Satuan
-          kipappSheet.setColumnWidth(5, 85);   // Kuantitas
-          kipappSheet.setColumnWidth(6, 210);  // Link Bukti Dukung
-          kipappSheet.setColumnWidth(7, 130);  // Link PDF
-          kipappSheet.setColumnWidth(8, 160);  // Tanggal Pelaksanaan
+          // Format Tanggal & Progres
+          kipappSheet.getRange(2, 2, tableRows.length, 2).setNumberFormat("yyyy-mm-dd").setHorizontalAlignment("center");
+          kipappSheet.getRange(2, 5, tableRows.length, 1).setNumberFormat("0").setHorizontalAlignment("center");
 
-          // Perataan Kolom
-          kipappSheet.getRange(6, 1, tableRows.length, 1).setHorizontalAlignment("center");
-          kipappSheet.getRange(6, 2, tableRows.length, 2).setWrap(true).setHorizontalAlignment("left");
-          kipappSheet.getRange(6, 4, tableRows.length, 5).setHorizontalAlignment("center");
+          // Perataan & Wrap Kolom Teks
+          kipappSheet.getRange(2, 1, tableRows.length, 1).setWrap(true).setHorizontalAlignment("left");
+          kipappSheet.getRange(2, 4, tableRows.length, 1).setWrap(true).setHorizontalAlignment("left");
+          kipappSheet.getRange(2, 6, tableRows.length, 1).setWrap(true).setHorizontalAlignment("left");
+          kipappSheet.getRange(2, 7, tableRows.length, 1).setWrap(false).setHorizontalAlignment("left");
 
-          // Batch Row Height & Alternating Background Color
+          SpreadsheetApp.flush();
           try {
-            kipappSheet.setRowHeights(6, tableRows.length, 26);
+            kipappSheet.autoResizeRows(2, tableRows.length);
           } catch (eRh) {
-            for (var r = 0; r < tableRows.length; r++) {
-              kipappSheet.setRowHeight(6 + r, 26);
-            }
+            try {
+              kipappSheet.setRowHeights(2, tableRows.length, 46);
+            } catch (eRh2) {}
           }
-
-          var bgMatrix = [];
-          for (var rBg = 0; rBg < tableRows.length; rBg++) {
-            var rowColor = (rBg % 2 === 1) ? "#f8fafc" : "#ffffff";
-            var bgRow = [];
-            for (var cBg = 0; cBg < headers.length; cBg++) {
-              bgRow.push(rowColor);
-            }
-            bgMatrix.push(bgRow);
-          }
-          dataRange.setBackgrounds(bgMatrix);
-          dataRange.setBorder(true, true, true, true, true, true, "#cbd5e1", SpreadsheetApp.BorderStyle.SOLID);
         }
 
         SpreadsheetApp.flush();
@@ -3500,7 +3541,7 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
           periodeStr: periodeStr,
           kipappName: kipappFileName,
           kipappUrl: cleanKipappUrl,
-          folderPdfUrl: prep.folderPdfUrl || String(pdfFolder.getUrl() || '').replace(/\\/g, '').trim(),
+          folderPdfUrl: prep.folderPdfUrl || getDriveFileDirectUrl(pdfFolder),
           folderBuktiDukungUrl: prep.folderBuktiDukungUrl,
           folderPegawaiUrl: prep.folderPegawaiUrl,
           totalItems: items.length,

@@ -2626,28 +2626,36 @@ function renderIntegratedMonitoringUI() {
       const resArea = document.getElementById('rekapKegiatanResultArea');
       if (!resArea) return;
 
+      const defaultRencanaKinerja = 'Terlaksananya Pelaksanaan Kegiatan Keamanan dan Kebersihan serta Layanan Umum Perkantoran';
       const items = d.items || [];
-      const rowsHtml = items.map(it => `
-        <tr class="hover:bg-slate-50 transition border-b border-slate-100">
-          <td class="p-2 text-center font-bold text-slate-500">${it.no}</td>
-          <td class="p-2 font-medium text-slate-800">${escapeHtml(it.uraianKegiatan)}</td>
-          <td class="p-2 text-center font-bold text-emerald-600">${it.kuantitas}</td>
-          <td class="p-2 text-center">
-            ${it.linkBuktiDukung && it.linkBuktiDukung !== '-' ? `
-              <a href="${it.linkBuktiDukung}" target="_blank" class="text-blue-600 hover:text-blue-800 font-bold underline text-[10px]">
-                Docs
-              </a>
-            ` : '-'}
-          </td>
-          <td class="p-2 text-center">
-            ${it.linkPdf && it.linkPdf !== '-' ? `
-              <a href="${it.linkPdf}" target="_blank" class="text-rose-600 hover:text-rose-800 font-bold underline text-[10px]">
-                PDF
+      const rowsHtml = items.map(it => {
+        const rencanaKinerja = it.rencanaKinerja || defaultRencanaKinerja;
+        const tanggalMulai = it.tanggalMulai || '-';
+        const tanggalSelesai = it.tanggalSelesai || '-';
+        const kegiatan = it.kegiatan || it.uraianKegiatan || '-';
+        const progres = (it.progres !== undefined && it.progres !== null) ? it.progres : 100;
+        const capaian = it.capaian || it.rincianKegiatan || '-';
+        const dataDukungRaw = String(it.dataDukung || it.linkPdf || '').trim();
+        const isSafePdfUrl = /^https?:\/\//i.test(dataDukungRaw);
+
+        return `
+        <tr class="hover:bg-slate-50 transition border-b border-slate-100 align-top">
+          <td class="p-2 text-slate-700 min-w-[200px]">${escapeHtml(rencanaKinerja)}</td>
+          <td class="p-2 text-center font-mono text-slate-700 whitespace-nowrap">${escapeHtml(tanggalMulai)}</td>
+          <td class="p-2 text-center font-mono text-slate-700 whitespace-nowrap">${escapeHtml(tanggalSelesai)}</td>
+          <td class="p-2 font-medium text-slate-800 min-w-[180px]">${escapeHtml(kegiatan)}</td>
+          <td class="p-2 text-center font-bold text-emerald-600 whitespace-nowrap">${escapeHtml(String(progres))}</td>
+          <td class="p-2 text-slate-700 min-w-[220px]">${escapeHtml(capaian)}</td>
+          <td class="p-2 min-w-[200px]">
+            ${isSafePdfUrl ? `
+              <a href="${escapeHtml(dataDukungRaw)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(dataDukungRaw)}" class="text-rose-600 hover:text-rose-800 underline text-[10px] break-all">
+                ${escapeHtml(dataDukungRaw)}
               </a>
             ` : '-'}
           </td>
         </tr>
-      `).join('');
+      `;
+      }).join('');
 
       resArea.innerHTML = `
         <div class="space-y-3">
@@ -2707,17 +2715,19 @@ function renderIntegratedMonitoringUI() {
           <div class="rounded-xl border border-slate-200 overflow-hidden bg-white">
             <div class="bg-slate-50 px-3 py-2 border-b border-slate-200 flex items-center justify-between text-[11px] font-bold text-slate-700">
               <span>Daftar Kegiatan Terhubung (${items.length} Baris)</span>
-              <span class="text-[10px] text-slate-400">Tersinkronisasi ke Sheets & Drive</span>
+              <span class="text-[10px] text-slate-400">Sheet: Capaian Kegiatan</span>
             </div>
-            <div class="max-h-40 overflow-y-auto">
+            <div class="max-h-48 overflow-auto">
               <table class="w-full text-left text-[11px] border-collapse">
-                <thead class="bg-slate-100/80 text-slate-600 font-bold uppercase text-[9px] border-b border-slate-200">
+                <thead class="bg-slate-100/95 text-slate-600 font-bold text-[10px] border-b border-slate-200 sticky top-0 z-10">
                   <tr>
-                    <th class="p-2 text-center w-8">No</th>
-                    <th class="p-2">Uraian Kegiatan</th>
-                    <th class="p-2 text-center w-16">Kuantitas</th>
-                    <th class="p-2 text-center w-16">Docs</th>
-                    <th class="p-2 text-center w-16">PDF</th>
+                    <th class="p-2 whitespace-nowrap">Rencana Kinerja</th>
+                    <th class="p-2 text-center whitespace-nowrap">Tanggal Mulai</th>
+                    <th class="p-2 text-center whitespace-nowrap">Tanggal Selesai</th>
+                    <th class="p-2 whitespace-nowrap">Kegiatan</th>
+                    <th class="p-2 text-center whitespace-nowrap">Progres</th>
+                    <th class="p-2 whitespace-nowrap">Capaian</th>
+                    <th class="p-2 whitespace-nowrap">Data Dukung</th>
                   </tr>
                 </thead>
                 <tbody>
