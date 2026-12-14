@@ -2779,7 +2779,7 @@ function renderIntegratedMonitoringUI() {
       const ssIdMatch = String(d.kipappUrl || '').match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
       const xlsxDownloadUrl = ssIdMatch ? `https://docs.google.com/spreadsheets/d/${ssIdMatch[1]}/export?format=xlsx` : '';
 
-      const defaultRencanaKinerja = 'Terlaksananya Pelaksanaan Kegiatan Keamanan dan Kebersihan serta Layanan Umum Perkantoran';
+      const defaultRencanaKinerja = 'Terlaksananya pelaksanaan kegiatan keamanan & kebersihan serta layanan umum perkantoran';
       const items = d.items || [];
       const rowsHtml = items.map(it => {
         const rencanaKinerja = it.rencanaKinerja || defaultRencanaKinerja;

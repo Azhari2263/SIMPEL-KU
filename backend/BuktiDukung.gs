@@ -2996,7 +2996,7 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
   }
 }
 
-var KIPAPP_RENCANA_KINERJA = "Terlaksananya Pelaksanaan Kegiatan Keamanan dan Kebersihan serta Layanan Umum Perkantoran";
+var KIPAPP_RENCANA_KINERJA = "Terlaksananya pelaksanaan kegiatan keamanan & kebersihan serta layanan umum perkantoran";
 
 /**
  * Format tanggal ISO YYYY-MM-DD dari komponen tahun, bulan (1-12), dan tanggal
