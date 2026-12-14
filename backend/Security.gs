@@ -250,7 +250,7 @@ function getJadwalKeamanan(token, bulan, tahun) {
     const empDispRow = displayValues && displayValues[employeeRowIdx] ? displayValues[employeeRowIdx] : empRow;
 
     const jadwal = schedCols.map(function(col) {
-      var rawKode = String(empRow[col.colIdx] !== undefined && empRow[col.colIdx] !== null ? empRow[col.colIdx] : (empDispRow[col.colIdx] || '')).trim().toUpperCase();
+      var rawKode = String((empRow[col.colIdx] !== undefined && empRow[col.colIdx] !== null && empRow[col.colIdx] !== '') ? empRow[col.colIdx] : (empDispRow[col.colIdx] || '')).trim().toUpperCase();
       var kode = 'O';
 
       if (rawKode === 'P' || rawKode.indexOf('PAGI') >= 0 || rawKode === '1') {
@@ -414,7 +414,7 @@ function getJadwalKeamananInternal(ss, userObj, bulan, tahun) {
     const empDispRow = (displayValues && displayValues[employeeRowIdx]) ? displayValues[employeeRowIdx] : empRow;
 
     const jadwal = grid.schedCols.map(col => {
-      const rawKode = String(empRow[col.colIdx] !== undefined && empRow[col.colIdx] !== null ? empRow[col.colIdx] : (empDispRow[col.colIdx] || '')).trim().toUpperCase();
+      const rawKode = String((empRow[col.colIdx] !== undefined && empRow[col.colIdx] !== null && empRow[col.colIdx] !== '') ? empRow[col.colIdx] : (empDispRow[col.colIdx] || '')).trim().toUpperCase();
       let kode = 'O';
       if (rawKode === 'P' || rawKode.includes('PAGI') || rawKode === '1') kode = 'P';
       else if (rawKode === 'S' || rawKode.includes('SORE') || rawKode.includes('SIANG') || rawKode === '2') kode = 'S';
@@ -496,6 +496,9 @@ function getJadwalPiketSecurityMatrix(token, bulan, tahun) {
   try {
     const session = getSessionUser(token);
     if (!session) return { success: false, message: "Sesi tidak valid." };
+    if (!isManagerSession(session)) {
+      return { success: false, message: "Akses ditolak. Hanya Pengawas atau Admin yang dapat mengakses matriks jadwal security." };
+    }
 
     const selectedMonth = bulan ? Number(bulan) : (new Date().getMonth() + 1);
     const selectedYear = tahun ? Number(tahun) : new Date().getFullYear();
@@ -537,7 +540,7 @@ function getJadwalPiketSecurityMatrix(token, bulan, tahun) {
       const schedule = grid.schedCols.map(col => {
         let kode = 'O';
         if (rowData) {
-          const rawKode = String(rowData[col.colIdx] !== undefined && rowData[col.colIdx] !== null ? rowData[col.colIdx] : (rowDisp[col.colIdx] || '')).trim().toUpperCase();
+          const rawKode = String((rowData[col.colIdx] !== undefined && rowData[col.colIdx] !== null && rowData[col.colIdx] !== '') ? rowData[col.colIdx] : (rowDisp[col.colIdx] || '')).trim().toUpperCase();
           if (rawKode === 'P' || rawKode.includes('PAGI') || rawKode === '1') kode = 'P';
           else if (rawKode === 'S' || rawKode.includes('SORE') || rawKode.includes('SIANG') || rawKode === '2') kode = 'S';
           else if (rawKode === 'M' || rawKode.includes('MALAM') || rawKode === '3') kode = 'M';
@@ -591,8 +594,7 @@ function updateSecurityShift(token, namaPegawai, tanggal, shiftBaru, bulan, tahu
     const session = getSessionUser(token);
     if (!session) return { success: false, message: "Sesi telah berakhir." };
 
-    const role = (session.role || '').toLowerCase();
-    if (!role.includes('admin') && !role.includes('supervisor') && !role.includes('kabag') && !role.includes('korlap') && !role.includes('koordinator') && !role.includes('humas')) {
+    if (!isManagerSession(session)) {
       return { success: false, message: "Akses ditolak. Anda tidak memiliki wewenang mengubah jadwal." };
     }
 
@@ -605,37 +607,52 @@ function updateSecurityShift(token, namaPegawai, tanggal, shiftBaru, bulan, tahu
     const targetDay = (typeof tanggal === 'object' && tanggal !== null)
       ? (tanggal.tanggal || tanggal.dayNum)
       : Number(tanggal);
-    const newShiftCode = String(shiftBaru || 'O').toUpperCase();
+    const newShiftCode = String(shiftBaru || 'O').trim().toUpperCase();
+
+    if (['P', 'S', 'M', 'O'].indexOf(newShiftCode) === -1) {
+      return { success: false, message: "Kode shift tidak valid. Pilihan yang diperbolehkan: P, S, M, atau O." };
+    }
 
     const jadwalSheet = findJadwalSheet(ss);
     if (!jadwalSheet) return { success: false, message: "Sheet JadwalPiketSecurity tidak ditemukan." };
 
-    const rawValues = jadwalSheet.getDataRange().getValues();
     const selectedMonth = bulan ? Number(bulan) : (new Date().getMonth() + 1);
     const selectedYear = tahun ? Number(tahun) : new Date().getFullYear();
-    const grid = parseJadwalGrid(rawValues, selectedMonth);
 
-    if (!grid || !grid.schedCols) return { success: false, message: "Kolom jadwal tidak valid." };
-
-    const targetCol = grid.schedCols.find(c => c.tanggal === Number(targetDay));
-    if (!targetCol) return { success: false, message: "Kolom tanggal " + targetDay + " tidak ditemukan." };
-
-    const fakeUser = { username: empName, namaPegawai: empName };
-    const employeeRowIdx = findEmployeeRowInJadwal(rawValues, fakeUser, 0);
-
-    if (employeeRowIdx === -1) {
-      return { success: false, message: "Pegawai " + empName + " tidak ditemukan dalam sheet jadwal." };
+    const lockCtx = acquireScriptLockSafe(10000);
+    if (!lockCtx.acquired) {
+      return { success: false, message: "Server sedang sibuk memproses perubahan jadwal lain. Silakan coba kembali." };
     }
+    try {
+      const rawValues = jadwalSheet.getDataRange().getValues();
+      const grid = parseJadwalGrid(rawValues, selectedMonth);
 
-    const rowNum = employeeRowIdx + 1;
-    const colNum = targetCol.colIdx + 1;
+      if (!grid || !grid.schedCols) return { success: false, message: "Kolom jadwal tidak valid." };
 
-    jadwalSheet.getRange(rowNum, colNum).setValue(newShiftCode);
+      const targetCol = grid.schedCols.find(c => c.tanggal === Number(targetDay));
+      if (!targetCol) return { success: false, message: "Kolom tanggal " + targetDay + " tidak ditemukan." };
+
+      const fakeUser = { username: empName, namaPegawai: empName };
+      const employeeRowIdx = findEmployeeRowInJadwal(rawValues, fakeUser, 0);
+
+      if (employeeRowIdx === -1) {
+        return { success: false, message: "Pegawai " + empName + " tidak ditemukan dalam sheet jadwal." };
+      }
+
+      const rowNum = employeeRowIdx + 1;
+      const colNum = targetCol.colIdx + 1;
+
+      jadwalSheet.getRange(rowNum, colNum).setValue(newShiftCode);
+      SpreadsheetApp.flush();
+    } finally {
+      releaseScriptLockSafe(lockCtx);
+    }
 
     clearScriptCacheKeys([
       "cache_sec_matrix_" + selectedMonth + "_" + selectedYear,
       "cache_spv_dash_" + selectedMonth + "_" + selectedYear,
-      "cache_rekap_terpadu_" + selectedMonth + "_" + selectedYear
+      "cache_rekap_terpadu_" + selectedMonth + "_" + selectedYear,
+      "cache_gen_prep_" + getAlphaOnly(empName) + "_" + selectedMonth + "_" + selectedYear
     ]);
     resetMemoryCache();
 
@@ -654,8 +671,7 @@ function swapSecurityShift(token, pegawai1, pegawai2, tanggal1, tanggal2, bulan,
     const session = getSessionUser(token);
     if (!session) return { success: false, message: "Sesi telah berakhir." };
 
-    const role = (session.role || '').toLowerCase();
-    if (!role.includes('admin') && !role.includes('supervisor') && !role.includes('kabag') && !role.includes('korlap') && !role.includes('koordinator') && !role.includes('humas')) {
+    if (!isManagerSession(session)) {
       return { success: false, message: "Akses ditolak." };
     }
 
@@ -693,34 +709,49 @@ function swapSecurityShift(token, pegawai1, pegawai2, tanggal1, tanggal2, bulan,
     const jadwalSheet = findJadwalSheet(ss);
     if (!jadwalSheet) return { success: false, message: "Sheet jadwal tidak ditemukan." };
 
-    const rawValues = jadwalSheet.getDataRange().getValues();
     const selectedMonth = m ? Number(m) : (new Date().getMonth() + 1);
     const selectedYear = y ? Number(y) : new Date().getFullYear();
-    const grid = parseJadwalGrid(rawValues, selectedMonth);
 
-    if (!grid || !grid.schedCols) return { success: false, message: "Kolom jadwal tidak valid." };
+    let val1 = 'O';
+    let val2 = 'O';
 
-    const targetCol1 = grid.schedCols.find(c => c.tanggal === Number(d1));
-    const targetCol2 = grid.schedCols.find(c => c.tanggal === Number(d2));
-    if (!targetCol1 || !targetCol2) return { success: false, message: "Tanggal tidak ditemukan dalam sheet jadwal." };
-
-    const rIdx1 = findEmployeeRowInJadwal(rawValues, { username: name1, namaPegawai: name1 }, 0);
-    const rIdx2 = findEmployeeRowInJadwal(rawValues, { username: name2, namaPegawai: name2 }, 0);
-
-    if (rIdx1 === -1 || rIdx2 === -1) {
-      return { success: false, message: "Salah satu pegawai tidak ditemukan dalam jadwal." };
+    const lockCtx = acquireScriptLockSafe(10000);
+    if (!lockCtx.acquired) {
+      return { success: false, message: "Server sedang sibuk memproses perubahan jadwal lain. Silakan coba kembali." };
     }
+    try {
+      const rawValues = jadwalSheet.getDataRange().getValues();
+      const grid = parseJadwalGrid(rawValues, selectedMonth);
 
-    const val1 = rawValues[rIdx1][targetCol1.colIdx] || 'O';
-    const val2 = rawValues[rIdx2][targetCol2.colIdx] || 'O';
+      if (!grid || !grid.schedCols) return { success: false, message: "Kolom jadwal tidak valid." };
 
-    jadwalSheet.getRange(rIdx1 + 1, targetCol1.colIdx + 1).setValue(val2);
-    jadwalSheet.getRange(rIdx2 + 1, targetCol2.colIdx + 1).setValue(val1);
+      const targetCol1 = grid.schedCols.find(c => c.tanggal === Number(d1));
+      const targetCol2 = grid.schedCols.find(c => c.tanggal === Number(d2));
+      if (!targetCol1 || !targetCol2) return { success: false, message: "Tanggal tidak ditemukan dalam sheet jadwal." };
+
+      const rIdx1 = findEmployeeRowInJadwal(rawValues, { username: name1, namaPegawai: name1 }, 0);
+      const rIdx2 = findEmployeeRowInJadwal(rawValues, { username: name2, namaPegawai: name2 }, 0);
+
+      if (rIdx1 === -1 || rIdx2 === -1) {
+        return { success: false, message: "Salah satu pegawai tidak ditemukan dalam jadwal." };
+      }
+
+      val1 = rawValues[rIdx1][targetCol1.colIdx] || 'O';
+      val2 = rawValues[rIdx2][targetCol2.colIdx] || 'O';
+
+      jadwalSheet.getRange(rIdx1 + 1, targetCol1.colIdx + 1).setValue(val2);
+      jadwalSheet.getRange(rIdx2 + 1, targetCol2.colIdx + 1).setValue(val1);
+      SpreadsheetApp.flush();
+    } finally {
+      releaseScriptLockSafe(lockCtx);
+    }
 
     clearScriptCacheKeys([
       "cache_sec_matrix_" + selectedMonth + "_" + selectedYear,
       "cache_spv_dash_" + selectedMonth + "_" + selectedYear,
-      "cache_rekap_terpadu_" + selectedMonth + "_" + selectedYear
+      "cache_rekap_terpadu_" + selectedMonth + "_" + selectedYear,
+      "cache_gen_prep_" + getAlphaOnly(name1) + "_" + selectedMonth + "_" + selectedYear,
+      "cache_gen_prep_" + getAlphaOnly(name2) + "_" + selectedMonth + "_" + selectedYear
     ]);
     resetMemoryCache();
 

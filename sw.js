@@ -5,7 +5,7 @@
  * ========================================================================
  */
 
-const CACHE_NAME = 'simpelku-pwa-v3.3';
+const CACHE_NAME = 'simpelku-pwa-v3.4';
 const STATIC_ASSETS = [
   './',
   'manifest.json',
@@ -66,14 +66,15 @@ self.addEventListener('fetch', (event) => {
         .then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
             const responseClone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, responseClone));
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, responseClone)).catch(() => {});
           }
           return networkResponse;
         })
         .catch(async () => {
           const cachedResponse = await caches.match(request);
           if (cachedResponse) return cachedResponse;
-          return caches.match('./');
+          const rootFallback = await caches.match('./');
+          return rootFallback || Response.error();
         })
     );
     return;
@@ -86,11 +87,11 @@ self.addEventListener('fetch', (event) => {
         .then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
             const responseClone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, responseClone));
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, responseClone)).catch(() => {});
           }
           return networkResponse;
         })
-        .catch(() => cachedResponse);
+        .catch(() => cachedResponse || Response.error());
 
       return cachedResponse || fetchPromise;
     })

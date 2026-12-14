@@ -222,8 +222,8 @@ function updateMonitoringStatus(token, rowIndex, colIndex, newStatus, dayNum, mo
     }
 
     let sheet = null;
-    const isManager = (session.role === 'Admin' || session.role === 'Supervisor' || session.role === 'Tim Umum dan Humas' || session.role === 'Koordinator Lapangan');
-    if (targetSheetName && isManager) {
+    const isManager = isManagerSession(session);
+    if (targetSheetName && isManager && !isSystemSheetName(targetSheetName)) {
       sheet = findSheet(ss, targetSheetName);
     }
     if (!sheet) {
@@ -243,8 +243,12 @@ function updateMonitoringStatus(token, rowIndex, colIndex, newStatus, dayNum, mo
     const currentDay = now.getDate();
 
     const targetDay = Number(dayNum);
-    const targetMonth = Number(monthNum);
-    const targetYear = Number(yearNum);
+    const targetMonth = monthNum ? Number(monthNum) : currentMonth;
+    const targetYear = yearNum ? Number(yearNum) : currentYear;
+
+    if (isNaN(targetDay) || targetDay < 1 || targetDay > 31 || isNaN(targetMonth) || targetMonth < 1 || targetMonth > 12 || isNaN(targetYear) || targetYear < 2020) {
+      return { success: false, message: "Tanggal target tidak valid." };
+    }
 
     const isToday = (targetYear === currentYear && targetMonth === currentMonth && targetDay === currentDay);
     const isPastDate = (
@@ -288,8 +292,10 @@ function updateMonitoringStatus(token, rowIndex, colIndex, newStatus, dayNum, mo
 
       const shBukti = setupBuktiDukungSheet(ss);
       const taskKey = generateTaskKey(targetYear, targetMonth, targetDay, session.username || session.namaPegawai, defTask.ruangan, defTask.kegiatan);
-      const lock = LockService.getScriptLock();
-      lock.tryLock(10000);
+      const lockCtx = acquireScriptLockSafe(10000);
+      if (!lockCtx.acquired) {
+        return { success: false, message: "Server sedang sibuk memproses permintaan lain. Silakan coba kembali." };
+      }
       try {
         const bVals = shBukti.getDataRange().getValues();
         let exIdx = -1;
@@ -320,13 +326,14 @@ function updateMonitoringStatus(token, rowIndex, colIndex, newStatus, dayNum, mo
         }
         SpreadsheetApp.flush();
       } finally {
-        try { lock.releaseLock(); } catch (eLock) {}
+        releaseScriptLockSafe(lockCtx);
       }
 
       clearScriptCacheKeys([
         "cache_spv_dash_" + targetMonth + "_" + targetYear,
         "cache_rekap_terpadu_" + targetMonth + "_" + targetYear,
-        "cache_gen_prep_" + getAlphaOnly(session.username || session.namaPegawai) + "_" + targetMonth + "_" + targetYear
+        "cache_gen_prep_" + getAlphaOnly(session.username || session.namaPegawai) + "_" + targetMonth + "_" + targetYear,
+        "cache_gen_prep_" + getAlphaOnly(session.namaPegawai) + "_" + targetMonth + "_" + targetYear
       ]);
       resetMemoryCache();
 
@@ -344,28 +351,50 @@ function updateMonitoringStatus(token, rowIndex, colIndex, newStatus, dayNum, mo
       return { success: false, message: "Sheet data pegawai tidak ditemukan." };
     }
 
-    const cellRange = sheet.getRange(rIdx, cIdx);
-    const rawVal = cellRange.getValue();
-    const currentValUpper = String(rawVal || '').toUpperCase().trim();
-    const isCurrentlyChecked = (rawVal === true || rawVal === 1 || rawVal === '1' || currentValUpper === 'TRUE' || currentValUpper === 'V');
-
-    // Validasi aturan bisnis: Tanggal lampau yang sudah TRUE tidak boleh diubah kecuali oleh Admin / Pengawas
-    if (isPastDate && isCurrentlyChecked && !isManager) {
+    // Validasi bahwa koordinat (rIdx, cIdx) benar-benar merupakan cell tugas untuk tanggal target
+    const parsedForValidation = readSheetMonitoring(sheet, targetMonth, targetYear);
+    const validTaskRow = parsedForValidation && parsedForValidation.items
+      ? parsedForValidation.items.find(function(it) { return it.sheetRowIndex === rIdx; })
+      : null;
+    if (!validTaskRow || !validTaskRow.colMapping || validTaskRow.colMapping[targetDay] !== cIdx) {
       return {
         success: false,
-        message: "Data tanggal lampau (" + targetDay + "/" + targetMonth + "/" + targetYear + ") yang telah selesai tidak dapat diubah kembali."
+        message: "Koordinat tugas/tanggal tidak valid untuk periode " + targetDay + "/" + targetMonth + "/" + targetYear + "."
       };
     }
 
-    cellRange.setValue(valToSet);
-    SpreadsheetApp.flush();
+    const sheetLockCtx = acquireScriptLockSafe(10000);
+    if (!sheetLockCtx.acquired) {
+      return { success: false, message: "Server sedang sibuk memproses permintaan lain. Silakan coba kembali." };
+    }
+    try {
+      const cellRange = sheet.getRange(rIdx, cIdx);
+      const rawVal = cellRange.getValue();
+      const currentValUpper = String(rawVal || '').toUpperCase().trim();
+      const isCurrentlyChecked = (rawVal === true || rawVal === 1 || rawVal === '1' || currentValUpper === 'TRUE' || currentValUpper === 'V');
+
+      // Validasi aturan bisnis: Tanggal lampau yang sudah TRUE tidak boleh diubah kecuali oleh Admin / Pengawas
+      if (isPastDate && isCurrentlyChecked && !isManager) {
+        return {
+          success: false,
+          message: "Data tanggal lampau (" + targetDay + "/" + targetMonth + "/" + targetYear + ") yang telah selesai tidak dapat diubah kembali."
+        };
+      }
+
+      cellRange.setValue(valToSet);
+      SpreadsheetApp.flush();
+    } finally {
+      releaseScriptLockSafe(sheetLockCtx);
+    }
 
     // Hapus cache agar perubahan langsung terlihat di Dashboard, Monitoring, dan Rekap
     clearScriptCacheKeys([
       "cache_m_" + sheet.getName() + "_" + targetMonth + "_" + targetYear,
       "cache_spv_dash_" + targetMonth + "_" + targetYear,
       "cache_rekap_terpadu_" + targetMonth + "_" + targetYear,
-      "cache_gen_prep_" + getAlphaOnly(session.username || session.namaPegawai) + "_" + targetMonth + "_" + targetYear
+      "cache_gen_prep_" + getAlphaOnly(session.username || session.namaPegawai) + "_" + targetMonth + "_" + targetYear,
+      "cache_gen_prep_" + getAlphaOnly(session.namaPegawai) + "_" + targetMonth + "_" + targetYear,
+      "cache_gen_prep_" + getAlphaOnly(sheet.getName()) + "_" + targetMonth + "_" + targetYear
     ]);
     resetMemoryCache();
 
@@ -393,6 +422,67 @@ function getRekapMonitoring(token, bulan, tahun) {
     const ss = getDb();
     const sheet = findEmployeeSheet(ss, session.namaSheet, session.namaPegawai, session.username);
     if (!sheet) {
+      if (session.jenis === 'KEAMANAN KANTOR' || session.unit === 'Keamanan') {
+        const now = new Date();
+        const selectedMonth = bulan ? Number(bulan) : (now.getMonth() + 1);
+        const selectedYear = tahun ? Number(tahun) : now.getFullYear();
+        const resK = getJadwalKeamananInternal(ss, session, selectedMonth, selectedYear);
+        if (resK && resK.jadwal && resK.jadwal.length > 0) {
+          const tasksToUse = resK.taskItems || [];
+          const rekapJenis = { Keamanan: { total: 0, selesai: 0 } };
+          const rekapRuangan = {};
+          const rekapHarianMap = {};
+          const rekapHarian = resK.jadwal.map((j, i) => {
+            rekapHarianMap[j.tanggal] = i;
+            return { hari: j.tanggal, tanggal: j.tanggal, total: 0, selesai: 0, done: 0 };
+          });
+
+          resK.jadwal.forEach(j => {
+            if (j.kodeShift === 'O') return;
+            const d = j.tanggal;
+            const shiftTasks = tasksToUse.filter(t => isKeamananTaskForShift(t, j.kodeShift));
+            shiftTasks.forEach(t => {
+              const rName = t.ruangan || ('Shift ' + (j.namaShift || j.kodeShift));
+              if (!rekapRuangan[rName]) {
+                rekapRuangan[rName] = { ruangan: rName, total: 0, selesai: 0, itemCount: 0 };
+              }
+              rekapRuangan[rName].itemCount++;
+              let isDone = false;
+              if (t.dailyStatus && t.dailyStatus[d] !== undefined && t.dailyStatus[d] !== null) {
+                isDone = (t.dailyStatus[d] === '1' || t.dailyStatus[d] === 1 || t.dailyStatus[d] === true);
+              } else {
+                isDone = (selectedYear < now.getFullYear()) ||
+                  (selectedYear === now.getFullYear() && selectedMonth < (now.getMonth() + 1)) ||
+                  (selectedYear === now.getFullYear() && selectedMonth === (now.getMonth() + 1) && d <= now.getDate());
+              }
+              rekapJenis.Keamanan.total++;
+              rekapRuangan[rName].total++;
+              const hIdx = rekapHarianMap[d];
+              if (hIdx !== undefined) rekapHarian[hIdx].total++;
+              if (isDone) {
+                rekapJenis.Keamanan.selesai++;
+                rekapRuangan[rName].selesai++;
+                if (hIdx !== undefined) {
+                  rekapHarian[hIdx].selesai++;
+                  rekapHarian[hIdx].done++;
+                }
+              }
+            });
+          });
+
+          return {
+            success: true,
+            data: {
+              namaPegawai: session.namaPegawai,
+              jenis: 'Keamanan',
+              rekapJenis: rekapJenis,
+              rekapRuangan: Object.values(rekapRuangan),
+              rekapHarian: rekapHarian,
+              totalItems: tasksToUse.length
+            }
+          };
+        }
+      }
       return { success: false, message: "Sheet tidak ditemukan." };
     }
 
@@ -575,17 +665,42 @@ function readSheetMonitoring(sheet, bulan, tahun) {
 
   // 3. Bangun peta bulan
   const monthStartColMap = {};
+  const monthExactYearColMap = {};
   if (monthHeaderRowIdx >= 0) {
     values[monthHeaderRowIdx].forEach((cell, colIdx) => {
-      if (cell && typeof cell === 'string') {
+      if (!cell) return;
+      if (cell instanceof Date && !isNaN(cell.getTime())) {
+        const dm = cell.getMonth() + 1;
+        const dy = cell.getFullYear();
+        if (dy === selectedYear && monthExactYearColMap[dm] === undefined) {
+          monthExactYearColMap[dm] = colIdx;
+        }
+        if (monthStartColMap[dm] === undefined) {
+          monthStartColMap[dm] = colIdx;
+        }
+        return;
+      }
+      if (typeof cell === 'string') {
         const cellUpper = cell.trim().toUpperCase();
+        const yrMatch = cellUpper.match(/\b(20\d{2})\b/);
+        const cellYear = yrMatch ? Number(yrMatch[1]) : null;
         for (const mName in MONTH_MAP_ID) {
-          if (cellUpper === mName || cellUpper.indexOf(mName) >= 0) {
-            monthStartColMap[MONTH_MAP_ID[mName]] = colIdx;
+          const mRegex = new RegExp('(?:^|[^A-Z])' + mName + '(?:[^A-Z]|$)');
+          if (cellUpper === mName || mRegex.test(cellUpper)) {
+            const mNum = MONTH_MAP_ID[mName];
+            if (cellYear === selectedYear && monthExactYearColMap[mNum] === undefined) {
+              monthExactYearColMap[mNum] = colIdx;
+            }
+            if (monthStartColMap[mNum] === undefined) {
+              monthStartColMap[mNum] = colIdx;
+            }
           }
         }
       }
     });
+  }
+  for (const mKey in monthExactYearColMap) {
+    monthStartColMap[mKey] = monthExactYearColMap[mKey];
   }
 
   // 4. Kolom kegiatan
@@ -629,8 +744,11 @@ function readSheetMonitoring(sheet, bulan, tahun) {
   for (let c = monthStartCol; c <= monthEndCol; c++) {
     const dayNum = parseDayNum(dateRow[c]);
     if (dayNum !== null && dayNum >= 1 && dayNum <= 31) {
-      dayColMap[dayNum] = c + 1;
-      activeDays.push(dayNum);
+      if (activeDays.length >= 28 && dayNum === 1) break;
+      if (!dayColMap[dayNum]) {
+        dayColMap[dayNum] = c + 1;
+        activeDays.push(dayNum);
+      }
     }
   }
 
@@ -698,14 +816,15 @@ function readSheetMonitoring(sheet, bulan, tahun) {
     activeDays.forEach(d => {
       const colIdx0 = dayColMap[d] - 1;
       const val = row[colIdx0];
+      const valStr = String(val !== null && val !== undefined ? val : '').trim().toUpperCase();
       const dateObj = new Date(selectedYear, selectedMonth - 1, d);
       const isWeekend = (dateObj.getDay() === 0 || dateObj.getDay() === 6);
 
-      if (val === true || val === 1 || val === '1' || val === '✓') {
+      if (val === true || val === 1 || val === '1' || val === '✓' || valStr === 'TRUE' || valStr === 'V') {
         dailyStatus[d] = '1';
         selesaiCount++;
         scheduledDaysCount++;
-      } else if (val === false || val === 0 || val === '0') {
+      } else if (val === false || val === 0 || val === '0' || valStr === 'FALSE') {
         // Jika akhir pekan (Sabtu/Minggu) pada unit Kebersihan/Pelayanan dan tidak ada tugas khusus, tandai non-aktif
         if (isWeekend && jenis !== 'Keamanan') {
           dailyStatus[d] = '-';
@@ -744,10 +863,8 @@ function readSheetMonitoring(sheet, bulan, tahun) {
     _cachedParsedMonitoring[memKey] = result;
   }
 
-  try {
-    const ttl = (typeof CACHE_TTL_SEC !== 'undefined' && CACHE_TTL_SEC) ? CACHE_TTL_SEC : 60;
-    CacheService.getScriptCache().put(cacheKey, JSON.stringify(result), ttl);
-  } catch (ce) { /* ignore cache write error */ }
+  const ttl = (typeof CACHE_TTL_SEC !== 'undefined' && CACHE_TTL_SEC) ? CACHE_TTL_SEC : 60;
+  putScriptCacheData(cacheKey, result, ttl);
 
   return result;
 }

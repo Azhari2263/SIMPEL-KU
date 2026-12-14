@@ -136,9 +136,19 @@ function handleApiRequest(params) {
     } else if (action === 'changeCredentials') {
       result = changeCredentials(params.token, params.oldPassword, params.newUsername, params.newPassword);
     } else if (action === 'setupAllUsers') {
-      result = { success: true, message: setupAllUsers() };
+      var setupSess = getSessionUser(params.token);
+      if (!setupSess || String(setupSess.role || '').toLowerCase() !== 'admin') {
+        result = { success: false, message: 'Akses ditolak. Hanya Admin yang dapat melakukan sinkronisasi akun.' };
+      } else {
+        result = { success: true, message: setupAllUsers() };
+      }
     } else if (action === 'testGoogleDriveAccess') {
-      result = { success: true, data: testGoogleDriveAccess() };
+      var driveSess = getSessionUser(params.token);
+      if (!driveSess || !isManagerSession(driveSess)) {
+        result = { success: false, message: 'Akses ditolak. Hanya Admin atau Pengawas yang dapat menguji akses Google Drive.' };
+      } else {
+        result = { success: true, data: testGoogleDriveAccess() };
+      }
     } else {
       result = { success: false, message: 'Aksi "' + action + '" tidak dikenali.' };
     }

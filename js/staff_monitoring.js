@@ -68,7 +68,7 @@ function initSelectedDayAndWeek() {
       const currentBulan = Number(document.getElementById('globalMonthSelect').value);
       const currentTahun = Number(document.getElementById('globalYearSelect').value);
 
-      if (today.getMonth() + 1 === currentBulan && today.getFullYear() === currentTahun) {
+      if (today.getMonth() + 1 === currentBulan && today.getFullYear() === currentTahun && activeDays.includes(today.getDate())) {
         selectedMonitoringDay = today.getDate();
       } else {
         selectedMonitoringDay = activeDays[0];
@@ -279,28 +279,32 @@ function changeTablePage(delta, totalPages) {
 
 function populateRuanganDropdown() {
       const selectRuangan = document.getElementById('filterRuangan');
+      if (!selectRuangan) return;
       const currentSelection = selectRuangan.value;
       selectRuangan.innerHTML = '<option value="SEMUA">Semua Ruangan</option>';
-      if (cachedMonitoringData && cachedMonitoringData.daftarRuangan) {
-        cachedMonitoringData.daftarRuangan.forEach(r => {
-          const opt = document.createElement('option');
-          opt.value = r;
-          opt.innerText = r;
-          selectRuangan.appendChild(opt);
-        });
+      const availableRooms = (cachedMonitoringData && cachedMonitoringData.daftarRuangan) ? cachedMonitoringData.daftarRuangan : [];
+      availableRooms.forEach(r => {
+        const opt = document.createElement('option');
+        opt.value = r;
+        opt.innerText = r;
+        selectRuangan.appendChild(opt);
+      });
+      if (currentSelection && availableRooms.includes(currentSelection)) {
+        selectRuangan.value = currentSelection;
+      } else {
+        selectRuangan.value = 'SEMUA';
       }
-      if (currentSelection) selectRuangan.value = currentSelection;
     }
 
 function getFilteredMonitoringItems() {
       if (!cachedMonitoringData || !cachedMonitoringData.items) return [];
 
-      const filterRuanganVal = document.getElementById('filterRuangan').value;
-      const filterStatusVal  = document.getElementById('filterStatus').value;
-      const searchVal         = document.getElementById('searchKegiatan').value.toLowerCase().trim();
+      const filterRuanganVal = document.getElementById('filterRuangan')?.value || 'SEMUA';
+      const filterStatusVal  = document.getElementById('filterStatus')?.value || 'SEMUA';
+      const searchVal        = (document.getElementById('searchKegiatan')?.value || '').toLowerCase().trim();
 
       return cachedMonitoringData.items.filter(item => {
-        if (filterRuanganVal !== 'SEMUA' && item.ruangan !== filterRuanganVal) return false;
+        if (filterRuanganVal && filterRuanganVal !== 'SEMUA' && item.ruangan !== filterRuanganVal) return false;
         if (searchVal && !item.kegiatan.toLowerCase().includes(searchVal) && !item.ruangan.toLowerCase().includes(searchVal)) return false;
 
         if (monitoringPeriod === 'harian') {
@@ -376,7 +380,8 @@ function renderMonitoringView() {
 
       const dow = dateObj.getDay(); // 0=Minggu, 6=Sabtu
       const isHoliday = (dow === 0 || dow === 6); // Sabtu & Minggu = Libur
-      const bulanText = document.getElementById('globalMonthSelect').options[currentBulan - 1].text;
+      const monthSelEl = document.getElementById('globalMonthSelect');
+      const bulanText = (monthSelEl && monthSelEl.options[currentBulan - 1]) ? monthSelEl.options[currentBulan - 1].text : String(currentBulan);
       const hariName  = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'][dow] || '';
       const fullDateStr = `${hariName}, ${dayNum} ${bulanText} ${currentTahun}`;
 
@@ -775,10 +780,15 @@ function renderMonitoringView() {
 /**
      * Eksekusi Toggle Checklist Status (Handling Same-Day Cancellation & Past-Day Locks)
      */
+    const _pendingStaffChecks = new Set();
+
     async function toggleCheck(sheetRowIndex, colIndex, newStatus, dayNum) {
       if (!cachedMonitoringData || !cachedMonitoringData.items) return;
       const item = cachedMonitoringData.items.find(i => i.sheetRowIndex === sheetRowIndex);
       if (!item || dayNum === undefined) return;
+
+      const lockKey = `${sheetRowIndex}_${dayNum}`;
+      if (_pendingStaffChecks.has(lockKey)) return;
 
       const currentBulan = Number(document.getElementById('globalMonthSelect').value);
       const currentTahun = Number(document.getElementById('globalYearSelect').value);
@@ -788,7 +798,6 @@ function renderMonitoringView() {
       const todayMonth = now.getMonth() + 1;
       const todayYear  = now.getFullYear();
 
-      const isToday = (dayNum === todayNum && currentBulan === todayMonth && currentTahun === todayYear);
       const cellDate = new Date(currentTahun, currentBulan - 1, dayNum);
       const currentDate = new Date(todayYear, todayMonth - 1, todayNum);
       const isPastDate = (cellDate < currentDate);
@@ -812,13 +821,12 @@ function renderMonitoringView() {
 
       if (oldStatus === '0' && targetStatusStr === '1') {
         item.selesaiCount = Math.min(item.totalHariAktif, item.selesaiCount + 1);
-        showToast("Berhasil menandai kegiatan selesai!", "success");
       } else if (oldStatus === '1' && targetStatusStr === '0') {
         item.selesaiCount = Math.max(0, item.selesaiCount - 1);
-        showToast("Centang dibatalkan (dikembalikan ke Belum Selesai).", "info");
       }
 
       renderMonitoringView();
+      _pendingStaffChecks.add(lockKey);
 
       try {
         const res = await callBackend('updateMonitoringStatus', {
@@ -830,13 +838,21 @@ function renderMonitoringView() {
           bulan: currentBulan,
           tahun: currentTahun
         });
-        if (!res || !res.success) {
-          showToast((res && res.message) ? res.message : "Gagal menyimpan ke spreadsheet.", "error");
+        if (res && res.success) {
+          if (oldStatus === '0' && targetStatusStr === '1') {
+            showToast("Berhasil menandai kegiatan selesai!", "success");
+          } else if (oldStatus === '1' && targetStatusStr === '0') {
+            showToast("Centang dibatalkan (dikembalikan ke Belum Selesai).", "info");
+          }
+        } else {
+          handleApiError(res);
           refreshCurrentPage();
         }
       } catch (err) {
         showToast("Kesalahan server: " + err.message, "error");
         refreshCurrentPage();
+      } finally {
+        _pendingStaffChecks.delete(lockKey);
       }
     }
 

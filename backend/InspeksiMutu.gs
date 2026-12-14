@@ -30,6 +30,9 @@ function getInspeksiMutuData(token, bulan, tahun, unit) {
   try {
     const session = getSessionUser(token);
     if (!session) return { success: false, message: "Sesi telah berakhir. Silakan login kembali." };
+    if (!isManagerSession(session)) {
+      return { success: false, message: "Akses ditolak. Hanya Pengawas atau Admin yang dapat mengakses data inspeksi mutu." };
+    }
 
     const ss = getDb();
     if (!ss) return { success: false, message: "Spreadsheet tidak ditemukan." };
@@ -46,13 +49,16 @@ function getInspeksiMutuData(token, bulan, tahun, unit) {
 
     for (let r = 1; r < values.length; r++) {
       const row = values[r];
-      const rowBulan = Number(row[2]);
-      const rowTahun = Number(row[3]);
+      let rowBulan = Number(row[2]);
+      if (isNaN(rowBulan) && typeof row[2] === 'string' && typeof MONTH_MAP_ID !== 'undefined') {
+        rowBulan = MONTH_MAP_ID[row[2].toUpperCase().trim()] || 0;
+      }
+      const rowTahun = Number(row[3]) || 0;
       const rowUnit = cleanStr(row[4]);
 
-      if (selectedMonth && rowBulan && rowBulan !== selectedMonth) continue;
-      if (selectedYear && rowTahun && rowTahun !== selectedYear) continue;
-      if (unit && unit !== 'SEMUA' && rowUnit && rowUnit.toUpperCase() !== unit.toUpperCase()) continue;
+      if (selectedMonth && rowBulan !== selectedMonth) continue;
+      if (selectedYear && rowTahun !== selectedYear) continue;
+      if (unit && unit !== 'SEMUA' && rowUnit.toUpperCase() !== unit.toUpperCase()) continue;
 
       list.push({
         rowIndex: r + 1,
@@ -84,6 +90,9 @@ function saveInspeksiMutu(token, payload) {
   try {
     const session = getSessionUser(token);
     if (!session) return { success: false, message: "Sesi telah berakhir." };
+    if (!isManagerSession(session)) {
+      return { success: false, message: "Akses ditolak. Hanya Pengawas atau Admin yang dapat menyimpan inspeksi mutu." };
+    }
 
     const ss = getDb();
     if (!ss) return { success: false, message: "Spreadsheet tidak ditemukan." };
@@ -92,24 +101,33 @@ function saveInspeksiMutu(token, payload) {
     const data = (payload && payload.payload) ? payload.payload : (payload || {});
 
     const now = new Date();
-    const bulan = data.bulan || (now.getMonth() + 1);
-    const tahun = data.tahun || now.getFullYear();
-    const tanggal = data.tanggal || `${now.getDate()}/${bulan}/${tahun}`;
+    const bulan = Number(data.bulan) || (now.getMonth() + 1);
+    const tahun = Number(data.tahun) || now.getFullYear();
+    const tanggal = cleanStr(data.tanggal) || `${now.getDate()}/${bulan}/${tahun}`;
 
-    const skor1 = Number(data.skorKerapihan !== undefined ? data.skorKerapihan : (data.param1 !== undefined ? data.param1 : 5));
-    const skor2 = Number(data.skorKetepatan !== undefined ? data.skorKetepatan : (data.param2 !== undefined ? data.param2 : 5));
-    const skor3 = Number(data.skorKepatuhan !== undefined ? data.skorKepatuhan : (data.param3 !== undefined ? data.param3 : 5));
-    const skor4 = Number(data.skorKelengkapan !== undefined ? data.skorKelengkapan : (data.param4 !== undefined ? data.param4 : 5));
+    function clampScore(v) {
+      const n = Number(v);
+      if (isNaN(n)) return 5;
+      return Math.min(5, Math.max(1, Math.round(n)));
+    }
+
+    const skor1 = clampScore(data.skorKerapihan !== undefined ? data.skorKerapihan : (data.param1 !== undefined ? data.param1 : 5));
+    const skor2 = clampScore(data.skorKetepatan !== undefined ? data.skorKetepatan : (data.param2 !== undefined ? data.param2 : 5));
+    const skor3 = clampScore(data.skorKepatuhan !== undefined ? data.skorKepatuhan : (data.param3 !== undefined ? data.param3 : 5));
+    const skor4 = clampScore(data.skorKelengkapan !== undefined ? data.skorKelengkapan : (data.param4 !== undefined ? data.param4 : 5));
     const avg = Number(((skor1 + skor2 + skor3 + skor4) / 4).toFixed(2));
 
-    const unit = data.unit || 'Kebersihan';
-    const pegawaiArea = data.pegawaiArea || data.ruangan || data.area || 'Semua Area';
-    const catatan = data.catatan || '-';
-    const statusRekomendasi = data.statusRekomendasi || data.tindakLanjut || (avg >= 4.0 ? 'Sesuai Standar' : (avg >= 3.0 ? 'Perlu Perbaikan Ringan' : 'Perlu Tindakan Korektif'));
+    const unit = cleanStr(data.unit) || 'Kebersihan';
+    const pegawaiArea = cleanStr(data.pegawaiArea || data.ruangan || data.area) || 'Semua Area';
+    const catatan = cleanStr(data.catatan) || '-';
+    const autoStatus = (avg >= 4.0 ? 'Sesuai Standar' : (avg >= 3.0 ? 'Perlu Perbaikan Ringan' : 'Perlu Tindakan Korektif'));
+    const statusRekomendasi = cleanStr(data.tindakLanjut) || cleanStr(data.statusRekomendasi) || autoStatus;
     const inspektor = session.namaPegawai || session.username || 'Supervisor';
 
-    const lock = LockService.getScriptLock();
-    lock.tryLock(10000);
+    const lockCtx = acquireScriptLockSafe(10000);
+    if (!lockCtx.acquired) {
+      return { success: false, message: "Server sedang sibuk memproses permintaan lain. Silakan coba kembali." };
+    }
     try {
       sh.appendRow([
         now,
@@ -129,7 +147,7 @@ function saveInspeksiMutu(token, payload) {
       ]);
       SpreadsheetApp.flush();
     } finally {
-      try { lock.releaseLock(); } catch (eLock) {}
+      releaseScriptLockSafe(lockCtx);
     }
 
     clearScriptCacheKeys([

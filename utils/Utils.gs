@@ -154,19 +154,118 @@ function calculateMatchScore(cellVal, user) {
   if (matchCount >= 2) return 90;
   if (matchCount === 1) return 88;
 
-  // 5. Singkatan / Inisial Gabungan (misal: 'syreza' untuk 'syarif reza')
+  // 5. Singkatan / Inisial Gabungan (minimal 3 huruf untuk mencegah tabrakan inisial 2 huruf)
   var testAbbr = usernameAlpha || userFullAlpha;
   if (testAbbr && cellTokens.length >= 2) {
     var firstLetters = '';
     for (var k = 0; k < cellTokens.length; k++) {
       firstLetters += cellTokens[k].charAt(0);
     }
-    if (firstLetters.length >= 2 && (testAbbr.indexOf(firstLetters) === 0 || firstLetters.indexOf(testAbbr) === 0)) {
+    if (firstLetters.length >= 3 && (firstLetters === testAbbr || testAbbr.indexOf(firstLetters) === 0)) {
       return 86;
     }
   }
 
   return 0;
+}
+
+/**
+ * Memeriksa apakah sesi memiliki hak akses manajerial (Admin / Supervisor / Humas / Korlap)
+ */
+function isManagerSession(session) {
+  if (!session) return false;
+  var r = String(session.role || '').toLowerCase();
+  var u = String(session.username || '').toLowerCase();
+  var j = String(session.jenis || '').toLowerCase();
+  return (
+    r.indexOf('admin') >= 0 ||
+    r.indexOf('supervisor') >= 0 ||
+    r.indexOf('kabag') >= 0 ||
+    r.indexOf('humas') >= 0 ||
+    r.indexOf('korlap') >= 0 ||
+    r.indexOf('koordinator') >= 0 ||
+    j.indexOf('manajemen') >= 0 ||
+    u === 'admin' ||
+    u === 'supervisor'
+  );
+}
+
+/**
+ * Memeriksa apakah record user termasuk akun manajemen (bukan petugas lapangan teknis)
+ */
+function isManagementUser(u) {
+  if (!u) return false;
+  var r = String(u.role || '').toLowerCase();
+  var un = String(u.username || '').toLowerCase();
+  var j = String(u.jenis || '').toUpperCase();
+  var ns = String(u.namaSheet || '').toLowerCase().trim();
+  return (
+    j === 'MANAJEMEN' ||
+    ns === 'users' ||
+    r.indexOf('admin') >= 0 ||
+    r.indexOf('supervisor') >= 0 ||
+    r.indexOf('kabag') >= 0 ||
+    r.indexOf('humas') >= 0 ||
+    r.indexOf('korlap') >= 0 ||
+    r.indexOf('koordinator') >= 0 ||
+    un === 'admin' ||
+    un === 'supervisor'
+  );
+}
+
+/**
+ * Memeriksa apakah nama sheet merupakan sheet sistem (bukan sheet checklist personal pegawai)
+ */
+function isSystemSheetName(sheetName) {
+  if (!sheetName) return false;
+  var alpha = getAlphaOnly(sheetName);
+  var upper = String(sheetName).toUpperCase().trim();
+  if (!alpha) return false;
+  if (
+    alpha === 'users' || alpha === 'user' || alpha === 'pengguna' || alpha === 'datausers' ||
+    alpha === 'jadwalpiketsecurity' || alpha === 'jadwalpiket' || alpha === 'jadwalkeamanan' ||
+    alpha === 'inspeksimutu' || alpha === 'loginspeksimutu' ||
+    alpha === 'validasidanbuktidukung' || alpha === 'buktidukung' ||
+    alpha === 'dokumengenerated'
+  ) {
+    return true;
+  }
+  if (upper.indexOf('JADWAL') >= 0 && (upper.indexOf('PIKET') >= 0 || upper.indexOf('SECURITY') >= 0 || upper.indexOf('SATPAM') >= 0)) {
+    return true;
+  }
+  return false;
+}
+
+var _scriptLockDepth = 0;
+
+/**
+ * Mengakuisisi ScriptLock secara aman dan reentrant dalam satu eksekusi GAS
+ */
+function acquireScriptLockSafe(timeoutMs) {
+  if (_scriptLockDepth > 0) {
+    _scriptLockDepth++;
+    return { lock: null, acquired: true, isOuter: false };
+  }
+  var lock = LockService.getScriptLock();
+  var ok = lock.tryLock(timeoutMs || 15000);
+  if (ok) {
+    _scriptLockDepth = 1;
+    return { lock: lock, acquired: true, isOuter: true };
+  }
+  return { lock: null, acquired: false, isOuter: false };
+}
+
+/**
+ * Melepaskan ScriptLock hanya pada pemilik terluar
+ */
+function releaseScriptLockSafe(lockCtx) {
+  if (!lockCtx || !lockCtx.acquired) return;
+  if (_scriptLockDepth > 0) {
+    _scriptLockDepth--;
+  }
+  if (lockCtx.isOuter && _scriptLockDepth === 0 && lockCtx.lock) {
+    try { lockCtx.lock.releaseLock(); } catch (eLock) {}
+  }
 }
 
 /**

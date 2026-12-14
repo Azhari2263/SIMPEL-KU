@@ -106,8 +106,6 @@
             runner.testGoogleDriveAccess();
           } else if (typeof runner[action] === 'function') {
             runner[action](params);
-          } else if (typeof runner.handleApiRequest === 'function') {
-            runner.handleApiRequest(action, params);
           } else {
             reject(new Error('Aksi tidak dikenali: ' + action));
           }
@@ -116,19 +114,38 @@
 
       if (SCRIPT_URL && SCRIPT_URL.startsWith('https://script.google.com/')) {
         const payload = Object.assign({ action: action }, params);
-        const response = await fetch(SCRIPT_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify(payload),
-          redirect: 'follow'
-        });
+        const isHeavyAction = (action === 'generateDokumenPerKegiatan' || action === 'generateKipappDanPdf' || action === 'uploadBuktiDukung');
+        const timeoutMs = isHeavyAction ? 90000 : 35000;
+        const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
-        if (!response.ok) {
-          throw new Error('Gagal menghubungi server (HTTP ' + response.status + ')');
+        try {
+          const response = await fetch(SCRIPT_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(payload),
+            redirect: 'follow',
+            signal: controller ? controller.signal : undefined
+          });
+
+          if (!response.ok) {
+            throw new Error('Gagal menghubungi server (HTTP ' + response.status + ')');
+          }
+
+          const rawText = await response.text();
+          try {
+            return JSON.parse(rawText);
+          } catch (parseErr) {
+            throw new Error('Respons server bukan format JSON yang valid. Pastikan Web App Apps Script sudah di-deploy ulang dengan akses terbaru.');
+          }
+        } catch (fetchErr) {
+          if (fetchErr && fetchErr.name === 'AbortError') {
+            throw new Error('Permintaan ke server melebihi batas waktu (' + Math.round(timeoutMs / 1000) + ' detik). Silakan coba kembali.');
+          }
+          throw fetchErr;
+        } finally {
+          if (timeoutId) clearTimeout(timeoutId);
         }
-
-        const data = await response.json();
-        return data;
       }
 
       throw new Error('URL App Script belum dikonfigurasi.');
@@ -193,6 +210,7 @@ function applySidebarCollapseState() {
       const logoIcon    = document.getElementById('sidebarHeaderLogoIcon');
       const collapseBtn = document.getElementById('sidebarCollapseBtn');
       const navItems    = document.querySelectorAll('#sidebarNav .nav-item');
+      const installBtn  = document.getElementById('sidebarInstallBtn');
       const logoutBtn   = document.getElementById('sidebarLogoutBtn');
 
       if (isSidebarCollapsed) {
@@ -219,8 +237,13 @@ function applySidebarCollapseState() {
           item.classList.add('px-0', 'justify-center', 'w-10', 'h-10', 'mx-auto');
         });
 
+        if (installBtn) {
+          installBtn.classList.remove('px-3', 'space-x-3', 'w-full');
+          installBtn.classList.add('px-0', 'justify-center', 'w-10', 'h-10', 'mx-auto');
+        }
+
         if (logoutBtn) {
-          logoutBtn.classList.remove('px-3', 'space-x-3');
+          logoutBtn.classList.remove('px-3', 'space-x-3', 'w-full');
           logoutBtn.classList.add('px-0', 'justify-center', 'w-10', 'h-10', 'mx-auto');
         }
       } else {
@@ -248,9 +271,14 @@ function applySidebarCollapseState() {
           item.classList.add('px-3', 'space-x-3');
         });
 
+        if (installBtn) {
+          installBtn.classList.remove('px-0', 'justify-center', 'w-10', 'h-10', 'mx-auto');
+          installBtn.classList.add('px-3', 'space-x-3', 'w-full');
+        }
+
         if (logoutBtn) {
           logoutBtn.classList.remove('px-0', 'justify-center', 'w-10', 'h-10', 'mx-auto');
-          logoutBtn.classList.add('px-3', 'space-x-3');
+          logoutBtn.classList.add('px-3', 'space-x-3', 'w-full');
         }
       }
     }
@@ -501,6 +529,9 @@ function onGlobalDateChange() {
         } else {
           loadRekapData();
         }
+        if (typeof refreshActiveRekapSubTab === 'function') {
+          refreshActiveRekapSubTab();
+        }
       }
     }
 
@@ -527,6 +558,9 @@ function refreshCurrentPage() {
           loadIntegratedRekapData(true);
         } else {
           loadRekapData();
+        }
+        if (typeof refreshActiveRekapSubTab === 'function') {
+          refreshActiveRekapSubTab();
         }
       } else if (activeView === 'profil') {
         initProfilView();
@@ -580,16 +614,6 @@ function handleApiError(res) {
       } else {
         showToast((res && res.message) ? res.message : "Terjadi kesalahan.", "error");
       }
-    }
-
-function escapeHtml(text) {
-      if (!text) return "";
-      return String(text)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#039;");
     }
   
 
@@ -801,6 +825,10 @@ async function captureSnapshotFromCamera() {
     showToast('Kamera tidak aktif.', 'warning');
     return;
   }
+  if (!video.videoWidth || !video.videoHeight) {
+    showToast('Kamera masih menyiapkan tampilan gambar. Tunggu sebentar lalu coba lagi.', 'warning');
+    return;
+  }
 
   const loader = document.getElementById('buktiCameraLoading');
   if (loader) {
@@ -810,8 +838,8 @@ async function captureSnapshotFromCamera() {
   }
 
   const tempCanvas = document.createElement('canvas');
-  tempCanvas.width = video.videoWidth || 1280;
-  tempCanvas.height = video.videoHeight || 720;
+  tempCanvas.width = video.videoWidth;
+  tempCanvas.height = video.videoHeight;
   const ctx = tempCanvas.getContext('2d');
   ctx.drawImage(video, 0, 0, tempCanvas.width, tempCanvas.height);
 
@@ -819,8 +847,18 @@ async function captureSnapshotFromCamera() {
 
   const img = new Image();
   img.onload = async () => {
-    await processImageForBukti(img);
+    try {
+      await processImageForBukti(img);
+    } catch (err) {
+      console.error('Error processing camera snapshot:', err);
+      showToast('Gagal memproses foto kamera: ' + err.message, 'error');
+    } finally {
+      if (loader) loader.classList.add('hidden');
+    }
+  };
+  img.onerror = () => {
     if (loader) loader.classList.add('hidden');
+    showToast('Gagal memuat hasil jepretan kamera.', 'error');
   };
   img.src = tempCanvas.toDataURL('image/jpeg', 0.9);
 }
@@ -994,13 +1032,25 @@ function applyWatermarkAndCompress(img, geoData) {
   // Gambar foto dasar
   ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
 
-  // Waktu WIB Sekarang
+  // Waktu WIB Sekarang (Zona Waktu Asia/Jakarta)
   const now = new Date();
-  const daysID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
-  const monthsID = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
-  const hariStr = daysID[now.getDay()];
-  const tglStr = `${now.getDate()} ${monthsID[now.getMonth()]} ${now.getFullYear()}`;
-  const jamStr = now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).replace(/\./g, ':');
+  let hariStr = '';
+  let tglStr = '';
+  let jamStr = '';
+  try {
+    const wibDate = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
+    const daysID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+    const monthsID = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+    hariStr = daysID[wibDate.getDay()];
+    tglStr = `${wibDate.getDate()} ${monthsID[wibDate.getMonth()]} ${wibDate.getFullYear()}`;
+    jamStr = [wibDate.getHours(), wibDate.getMinutes(), wibDate.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+  } catch (eTz) {
+    const daysID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+    const monthsID = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+    hariStr = daysID[now.getDay()];
+    tglStr = `${now.getDate()} ${monthsID[now.getMonth()]} ${now.getFullYear()}`;
+    jamStr = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+  }
   const waktuLengkapWib = `${hariStr}, ${tglStr} - ${jamStr} WIB`;
 
   // Ukuran font responsif berdasarkan dimensi terkecil (agar proporsional di foto portrait & landscape)
@@ -1290,7 +1340,7 @@ async function submitUploadBuktiFoto() {
         refreshCurrentPage();
       }
     } else {
-      showToast((res && res.message) ? res.message : 'Gagal mengunggah foto ke Google Drive.', 'error');
+      handleApiError(res);
       if (btn) {
         btn.disabled = false;
         btn.innerHTML = '<i class="fa-solid fa-cloud-arrow-up text-xs"></i><span>Coba Unggah Lagi</span>';
@@ -1328,17 +1378,22 @@ function openViewBuktiModal(data) {
   if (koordinatEl) koordinatEl.innerHTML = `<i class="fa-solid fa-location-crosshairs text-emerald-500 mr-1.5"></i><span>${escapeHtml(data.koordinat || 'Tidak tercatat')}</span>`;
   if (lokasiEl) lokasiEl.innerText = data.lokasi || 'Kantor BPS Provinsi Kalimantan Barat';
 
-  const fileUrl = data.fileUrl || (data.fileId ? `https://drive.google.com/file/d/${data.fileId}/view` : '#');
-  if (driveLinkEl) driveLinkEl.href = fileUrl;
+  const rawFileUrl = data.fileUrl || (data.fileId ? `https://drive.google.com/file/d/${encodeURIComponent(data.fileId)}/view` : '');
+  const safeFileUrl = isSafeHttpUrl(rawFileUrl) ? rawFileUrl : '#';
+  if (driveLinkEl) driveLinkEl.href = safeFileUrl;
 
   if (imgEl) {
+    imgEl.onerror = function() {
+      this.onerror = null;
+      this.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="240" viewBox="0 0 400 240"><rect width="400" height="240" fill="#0f172a"/><text x="200" y="125" fill="#94a3b8" font-family="sans-serif" font-size="14" text-anchor="middle">Pratinjau foto tidak tersedia</text></svg>');
+    };
     imgEl.src = '';
     if (data.fileId) {
-      imgEl.src = `https://drive.google.com/thumbnail?id=${data.fileId}&sz=w1000`;
-    } else if (data.fileUrl) {
+      imgEl.src = `https://drive.google.com/thumbnail?id=${encodeURIComponent(data.fileId)}&sz=w1000`;
+    } else if (isSafeHttpUrl(data.fileUrl)) {
       imgEl.src = data.fileUrl;
     } else {
-      imgEl.src = 'img/logo_simpelku.png';
+      imgEl.onerror();
     }
   }
 

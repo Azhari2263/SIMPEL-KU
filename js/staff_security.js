@@ -308,7 +308,12 @@ function renderJadwalKeamananUI() {
       taskContainer.innerHTML = taskHtml;
     }
 
+const _pendingSecChecks = new Set();
+
 async function toggleKeamananTaskCheck(sheetRowIndex, colIndex, newStatus, dayNum) {
+      const lockKey = `${sheetRowIndex}_${dayNum}`;
+      if (_pendingSecChecks.has(lockKey)) return;
+
       const currentBulan = Number(document.getElementById('globalMonthSelect').value);
       const currentTahun = Number(document.getElementById('globalYearSelect').value);
       const now = new Date();
@@ -334,7 +339,7 @@ async function toggleKeamananTaskCheck(sheetRowIndex, colIndex, newStatus, dayNu
         }
       }
       renderJadwalKeamananUI();
-      showToast("Status tugas keamanan diperbarui!", "success");
+      _pendingSecChecks.add(lockKey);
 
       try {
         const res = await callBackend('updateMonitoringStatus', {
@@ -346,13 +351,17 @@ async function toggleKeamananTaskCheck(sheetRowIndex, colIndex, newStatus, dayNu
           bulan: currentBulan,
           tahun: currentTahun
         });
-        if (!res || !res.success) {
-          showToast((res && res.message) ? res.message : 'Gagal menyimpan ke spreadsheet.', 'error');
+        if (res && res.success) {
+          showToast(newStatus ? "Tugas keamanan berhasil ditandai selesai!" : "Centang tugas keamanan dibatalkan.", newStatus ? "success" : "info");
+        } else {
+          handleApiError(res);
           refreshCurrentPage();
         }
       } catch (err) {
         showToast('Kesalahan server: ' + err.message, 'error');
         refreshCurrentPage();
+      } finally {
+        _pendingSecChecks.delete(lockKey);
       }
     }
 

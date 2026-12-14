@@ -93,7 +93,7 @@ function renderInspeksiMutuUI(list) {
               </span>
             </td>
             <td class="py-3 px-4">
-              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${item.statusRekomendasi === 'Sesuai Standar' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${(item.statusRekomendasi || '').toLowerCase().includes('sesuai standar') ? 'bg-emerald-100 text-emerald-800' : ((item.statusRekomendasi || '').toLowerCase().includes('perbaikan') ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800')}">
                 ${escapeHtml(item.statusRekomendasi || 'Sesuai Standar')}
               </span>
             </td>
@@ -106,12 +106,20 @@ function renderInspeksiMutuUI(list) {
 
 function openInspeksiMutuModal() {
   const tglInput = document.getElementById('inspTanggalInput');
-  if (tglInput && !tglInput.value) {
+  const ruangInput = document.getElementById('inspRuanganInput');
+  const catatanInput = document.getElementById('inspCatatanInput');
+  const tindakInput = document.getElementById('inspTindakLanjutInput');
+
+  if (tglInput) {
     const d = new Date();
     const day = String(d.getDate()).padStart(2, '0');
     const mon = String(d.getMonth() + 1).padStart(2, '0');
     tglInput.value = `${day}/${mon}/${d.getFullYear()}`;
   }
+  if (ruangInput) ruangInput.value = '';
+  if (catatanInput) catatanInput.value = '';
+  if (tindakInput) tindakInput.value = '';
+
   for (let i = 1; i <= 4; i++) {
     setInspRating(i, 5);
   }
@@ -141,10 +149,10 @@ function onInspUnitInputChange() {
 
 async function submitInspeksiMutu() {
   const unit = document.getElementById('inspUnitInput')?.value || 'Kebersihan';
-  const ruangan = document.getElementById('inspRuanganInput')?.value || '';
-  const tanggal = document.getElementById('inspTanggalInput')?.value || '';
-  const catatan = document.getElementById('inspCatatanInput')?.value || '';
-  const tindakLanjut = document.getElementById('inspTindakLanjutInput')?.value || '';
+  const ruangan = (document.getElementById('inspRuanganInput')?.value || '').trim();
+  const tanggal = (document.getElementById('inspTanggalInput')?.value || '').trim();
+  const catatan = (document.getElementById('inspCatatanInput')?.value || '').trim();
+  const tindakLanjut = (document.getElementById('inspTindakLanjutInput')?.value || '').trim();
 
   const bulan = document.getElementById('globalMonthSelect')?.value;
   const tahun = document.getElementById('globalYearSelect')?.value;
@@ -155,7 +163,8 @@ async function submitInspeksiMutu() {
   }
 
   const avg = Number(((_inspRatings[1] + _inspRatings[2] + _inspRatings[3] + _inspRatings[4]) / 4).toFixed(2));
-  const statusRekomendasi = avg >= 4.0 ? 'Sesuai Standar' : (avg >= 3.0 ? 'Perlu Perbaikan Ringan' : 'Perlu Tindakan Korektif');
+  const autoRekomendasi = avg >= 4.0 ? 'Sesuai Standar' : (avg >= 3.0 ? 'Perlu Perbaikan Ringan' : 'Perlu Tindakan Korektif');
+  const statusRekomendasi = tindakLanjut || autoRekomendasi;
 
   showLoader(true);
   try {
@@ -185,7 +194,10 @@ async function submitInspeksiMutu() {
       showToast(res.message || 'Audit inspeksi mutu berhasil disimpan!', 'success');
       closeModal('modalInspeksiMutu');
       clearManagerClientCache();
-      loadInspeksiMutuData('SEMUA', true);
+      await loadInspeksiMutuData('SEMUA', true);
+      if (inspCurrentUnitFilter !== 'SEMUA' || (document.getElementById('searchInspeksiTable')?.value || '').trim()) {
+        filterInspeksiTableRealtime(document.getElementById('searchInspeksiTable')?.value || '');
+      }
     } else {
       handleApiError(res);
     }

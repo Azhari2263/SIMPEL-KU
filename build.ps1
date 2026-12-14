@@ -68,8 +68,9 @@ foreach ($fpath in $backendFiles) {
 }
 
 $masterGs = $backendParts -join "`n`n"
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
 $codeGsPath = Join-Path $baseDir "code.gs"
-[System.IO.File]::WriteAllText($codeGsPath, $masterGs, [System.Text.Encoding]::UTF8)
+[System.IO.File]::WriteAllText($codeGsPath, $masterGs, $utf8NoBom)
 Write-Host "  [OK] code.gs built successfully ($($masterGs.Length) chars)"
 
 Write-Host "[2/2] Building index.html..."
@@ -194,6 +195,6 @@ if (Test-Path $bpsB64Path) {
 }
 
 $indexHtmlPath = Join-Path $baseDir "index.html"
-[System.IO.File]::WriteAllText($indexHtmlPath, $masterHtml, [System.Text.Encoding]::UTF8)
+[System.IO.File]::WriteAllText($indexHtmlPath, $masterHtml, $utf8NoBom)
 Write-Host "  [OK] index.html built successfully ($($masterHtml.Length) chars)"
 Write-Host "BUILD SUCCESSFUL!"

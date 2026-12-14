@@ -70,7 +70,11 @@ function renderSecurityShiftMatrixUI(data) {
           <thead class="bg-slate-50 text-slate-600 uppercase text-[10px] tracking-wider font-semibold border-b border-slate-200">
             <tr>
               <th class="py-2.5 px-3 sticky left-0 bg-slate-50 z-20 whitespace-nowrap">Nama Petugas</th>
-              ${schedCols.map(c => `<th class="py-2.5 px-2 text-center w-8 ${c.hari === 'MIN' || c.hari === 'SAB' ? 'bg-rose-50 text-rose-600' : ''}">${c.tanggal}<br><span class="text-[9px] font-normal">${c.hari || ''}</span></th>`).join('')}
+              ${schedCols.map(c => {
+                const hUp = String(c.hari || '').trim().toUpperCase();
+                const isWknd = hUp.startsWith('SA') || hUp.startsWith('MI');
+                return `<th class="py-2.5 px-2 text-center w-8 ${isWknd ? 'bg-rose-50 text-rose-600' : ''}">${c.tanggal}<br><span class="text-[9px] font-normal">${escapeHtml(c.hari || '')}</span></th>`;
+              }).join('')}
               <th class="py-2.5 px-3 text-center bg-slate-100 whitespace-nowrap">Total Kerja</th>
             </tr>
           </thead>

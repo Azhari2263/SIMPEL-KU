@@ -56,7 +56,7 @@ function getSheetJenis(sheet, matchedUser, ss) {
 
       if (!isJadwalOrUsers) {
         const maxCols = Math.min(sheet.getMaxColumns(), 15);
-        const maxRows = Math.min(sheet.getMaxRows(), 10);
+        const maxRows = Math.min(sheet.getMaxRows(), 4);
         const vals = sheet.getRange(1, 1, maxRows, maxCols).getValues();
 
         for (let r = 0; r < vals.length; r++) {
@@ -142,43 +142,58 @@ function login(username, password) {
       return { success: false, message: "Sheet 'Users' tidak ditemukan pada spreadsheet." };
     }
 
-    const rawValues = userSheet.getDataRange().getValues();
+    const dataRange = userSheet.getDataRange();
+    const rawValues = dataRange.getValues();
+    const displayValues = dataRange.getDisplayValues();
     if (rawValues.length < 2) {
       return { success: false, message: "Sheet 'Users' belum memiliki data akun." };
     }
 
-    const inputUserNorm = normalizeName(username);
     const inputUserAlpha = getAlphaOnly(username);
     const inputPassClean = cleanPass(password);
 
-    let colUser = 0, colNama = 1, colSheet = 2, colPass = 3, colRole = -1, colUnit = -1, colNip = -1;
+    let colUser = -1, colNama = -1, colSheet = -1, colPass = -1, colRole = -1, colUnit = -1, colNip = -1;
     let headerRowIdx = 0;
 
     for (let r = 0; r < Math.min(5, rawValues.length); r++) {
       const row = rawValues[r];
+      let cU = -1, cN = -1, cS = -1, cP = -1, cR = -1, cUn = -1, cNi = -1, kw = 0;
       for (let c = 0; c < row.length; c++) {
         const h = cleanStr(row[c]).toLowerCase();
-        if (h.includes('sheet')) colSheet = c;
-        else if (h.includes('user')) colUser = c;
-        else if (h.includes('nama') || h.includes('pegawai')) colNama = c;
-        else if (h.includes('pass') || h === 'password' || h.includes('sandi')) colPass = c;
-        else if (h.includes('role') || h.includes('jabatan')) colRole = c;
-        else if (h.includes('unit') || h.includes('kategori')) colUnit = c;
-        else if (h.includes('nip') || h.includes('id')) colNip = c;
+        if (h.includes('sheet')) { cS = c; kw++; }
+        else if (h.includes('user')) { cU = c; kw++; }
+        else if (h.includes('nama') || h.includes('pegawai')) { cN = c; kw++; }
+        else if (h.includes('pass') || h === 'password' || h.includes('sandi')) { cP = c; kw++; }
+        else if (h.includes('role') || h.includes('jabatan')) { cR = c; kw++; }
+        else if (h.includes('unit') || h.includes('kategori')) { cUn = c; kw++; }
+        else if (h.includes('nip') || h === 'id' || h === 'id pegawai' || h === 'id_pegawai') { cNi = c; kw++; }
       }
-      if (colUser !== -1 && colPass !== -1) {
+      if ((cU !== -1 && cP !== -1) || kw >= 2) {
+        colUser = cU !== -1 ? cU : 0;
+        colNama = cN !== -1 ? cN : 1;
+        colSheet = cS !== -1 ? cS : 2;
+        colPass = cP !== -1 ? cP : 3;
+        colRole = cR;
+        colUnit = cUn;
+        colNip = cNi;
         headerRowIdx = r;
         break;
       }
     }
+    if (colUser === -1) colUser = 0;
+    if (colNama === -1) colNama = 1;
+    if (colSheet === -1) colSheet = 2;
+    if (colPass === -1) colPass = 3;
 
     let matchedUser = null;
     for (let i = headerRowIdx + 1; i < rawValues.length; i++) {
       const row = rawValues[i];
+      const dispRow = displayValues[i] || row;
       const rowUser = cleanStr(row[colUser]);
       const rowNama = cleanStr(row[colNama]);
       const rowSheet = cleanStr(row[colSheet]);
-      const rowPass = cleanPass(row[colPass]);
+      const rawPass = cleanPass(row[colPass]);
+      const dispPass = cleanPass(dispRow[colPass]);
       const rowRole = colRole !== -1 ? cleanStr(row[colRole]) : '';
       const rowUnit = colUnit !== -1 ? cleanStr(row[colUnit]) : '';
       const rowNip = colNip !== -1 ? cleanStr(row[colNip]) : '';
@@ -195,7 +210,9 @@ function login(username, password) {
         isUserAliasMatch(inputUserAlpha, rowNamaAlpha)
       );
 
-      if (isMatchUser && inputPassClean === rowPass) {
+      const isPassMatch = (rawPass !== '' && inputPassClean === rawPass) || (dispPass !== '' && inputPassClean === dispPass);
+
+      if (isMatchUser && isPassMatch) {
         matchedUser = {
           username: rowUser || rowNama,
           namaPegawai: rowNama || rowUser,
@@ -218,16 +235,15 @@ function login(username, password) {
 
     let detectedRole = matchedUser.role;
     const uLower = matchedUser.username.toLowerCase();
-    const nLower = matchedUser.namaPegawai.toLowerCase();
     const rLower = (matchedUser.role || '').toLowerCase();
 
-    if (rLower.includes('admin') || uLower === 'admin' || uLower.includes('admin') || nLower.includes('admin')) {
+    if (rLower.includes('admin') || (!rLower && uLower === 'admin')) {
       detectedRole = 'Admin';
-    } else if (rLower.includes('supervisor') || uLower === 'supervisor' || uLower.includes('supervisor') || uLower.includes('kabag') || uLower.includes('kasubbag') || nLower.includes('kabag') || nLower.includes('kasubbag')) {
+    } else if (rLower.includes('supervisor') || rLower.includes('kabag') || rLower.includes('kasubbag') || (!rLower && (uLower === 'supervisor' || uLower.includes('kabag') || uLower.includes('kasubbag')))) {
       detectedRole = 'Supervisor';
-    } else if (rLower.includes('humas') || uLower.includes('humas') || nLower.includes('humas') || uLower.includes('timumum')) {
+    } else if (rLower.includes('humas') || (!rLower && uLower.includes('humas'))) {
       detectedRole = 'Tim Umum dan Humas';
-    } else if (rLower.includes('korlap') || uLower.includes('korlap') || nLower.includes('korlap') || nLower.includes('koordinator')) {
+    } else if (rLower.includes('korlap') || rLower.includes('koordinator') || (!rLower && (uLower.includes('korlap') || uLower.includes('koordinator')))) {
       detectedRole = 'Koordinator Lapangan';
     } else if (rLower.includes('keamanan') || rLower.includes('satpam') || rLower.includes('security') || jenisSheet === 'KEAMANAN KANTOR') {
       detectedRole = 'Petugas Keamanan';
@@ -335,18 +351,27 @@ function changeCredentials(token, oldPassword, newUsername, newPassword) {
 
     for (let r = 0; r < Math.min(5, rawValues.length); r++) {
       const row = rawValues[r];
+      let cU = -1, cN = -1, cS = -1, cP = -1, cR = -1, cUn = -1, cNi = -1, cLc = -1, kw = 0;
       for (let c = 0; c < row.length; c++) {
         const h = cleanStr(row[c]).toLowerCase();
-        if (h.includes('sheet')) colSheet = c;
-        else if (h.includes('user')) colUser = c;
-        else if (h.includes('nama') || h.includes('pegawai')) colNama = c;
-        else if (h.includes('password') || h.includes('pass') || h.includes('sandi')) colPass = c;
-        else if (h.includes('role') || h.includes('jabatan')) colRole = c;
-        else if (h.includes('unit') || h.includes('kategori')) colUnit = c;
-        else if (h.includes('nip') || h.includes('id')) colNip = c;
-        else if (h.includes('terakhir') || h.includes('kredensial') || h.includes('ganti')) colLastChange = c;
+        if (h.includes('sheet')) { cS = c; kw++; }
+        else if (h.includes('user')) { cU = c; kw++; }
+        else if (h.includes('nama') || h.includes('pegawai')) { cN = c; kw++; }
+        else if (h.includes('password') || h.includes('pass') || h.includes('sandi')) { cP = c; kw++; }
+        else if (h.includes('role') || h.includes('jabatan')) { cR = c; kw++; }
+        else if (h.includes('unit') || h.includes('kategori')) { cUn = c; kw++; }
+        else if (h.includes('nip') || h === 'id' || h === 'id pegawai' || h === 'id_pegawai') { cNi = c; kw++; }
+        else if (h.includes('terakhir') || h.includes('kredensial') || h.includes('ganti')) { cLc = c; kw++; }
       }
-      if (cleanStr(row[colUser]).toLowerCase().includes('user') || cleanStr(row[colPass]).toLowerCase().includes('pass')) {
+      if (kw >= 2 && (cU !== -1 || cP !== -1)) {
+        if (cU !== -1) colUser = cU;
+        if (cN !== -1) colNama = cN;
+        if (cS !== -1) colSheet = cS;
+        if (cP !== -1) colPass = cP;
+        colRole = cR;
+        colUnit = cUn;
+        colNip = cNi;
+        colLastChange = cLc;
         headerRowIdx = r;
         break;
       }
@@ -360,47 +385,49 @@ function changeCredentials(token, oldPassword, newUsername, newPassword) {
       }
     }
 
-    // Pastikan header kolom log timestamp ada jika belum ada (tanpa menimpa kolom Role/Unit/NIP)
-    if (rawValues[headerRowIdx].length <= colLastChange || !rawValues[headerRowIdx][colLastChange]) {
-      userSheet.getRange(headerRowIdx + 1, colLastChange + 1).setValue("Terakhir Ganti Kredensial");
-      userSheet.getRange(headerRowIdx + 1, colLastChange + 1)
-        .setBackground("#1e40af")
-        .setFontColor("#ffffff")
-        .setFontWeight("bold");
-    }
-
-    // Cari baris pengguna saat ini di sheet Users
+    // Cari baris pengguna saat ini di sheet Users (prioritas exact username, lalu exact nama pegawai; JANGAN mencocokkan 'Users' sebagai namaSheet)
     let userRowIndex = -1;
     let currentStoredUser = null;
     const sessionUserLower = cleanStr(session.username).toLowerCase();
+    const sessionUserAlpha = getAlphaOnly(session.username);
     const sessionNamaAlpha = getAlphaOnly(session.namaPegawai);
-    const sessionSheetAlpha = getAlphaOnly(session.namaSheet);
 
     for (let i = headerRowIdx + 1; i < rawValues.length; i++) {
       const uName = cleanStr(rawValues[i][colUser]).toLowerCase();
-      const nPegAlpha = getAlphaOnly(rawValues[i][colNama]);
-      const nSheetAlpha = getAlphaOnly(rawValues[i][colSheet]);
-
-      const isMatch = (
-        uName === sessionUserLower ||
-        (sessionNamaAlpha && nPegAlpha === sessionNamaAlpha) ||
-        (sessionSheetAlpha && nSheetAlpha === sessionSheetAlpha) ||
-        isUserAliasMatch(getAlphaOnly(session.username), getAlphaOnly(rawValues[i][colUser])) ||
-        isUserAliasMatch(sessionNamaAlpha, nPegAlpha)
-      );
-
-      if (isMatch) {
+      const uAlpha = getAlphaOnly(rawValues[i][colUser]);
+      if (uName === sessionUserLower || (sessionUserAlpha && uAlpha === sessionUserAlpha)) {
         userRowIndex = i + 1;
         const rawPass = cleanPass(rawValues[i][colPass]);
         const dispPass = displayValues[i] ? cleanPass(displayValues[i][colPass]) : '';
-
         currentStoredUser = {
           username: cleanStr(rawValues[i][colUser]),
           namaPegawai: cleanStr(rawValues[i][colNama]),
           namaSheet: cleanStr(rawValues[i][colSheet]),
-          password: rawPass || dispPass
+          password: dispPass || rawPass,
+          rawPass: rawPass,
+          dispPass: dispPass
         };
         break;
+      }
+    }
+
+    if (userRowIndex === -1 && sessionNamaAlpha) {
+      for (let i = headerRowIdx + 1; i < rawValues.length; i++) {
+        const nPegAlpha = getAlphaOnly(rawValues[i][colNama]);
+        if (nPegAlpha === sessionNamaAlpha) {
+          userRowIndex = i + 1;
+          const rawPass = cleanPass(rawValues[i][colPass]);
+          const dispPass = displayValues[i] ? cleanPass(displayValues[i][colPass]) : '';
+          currentStoredUser = {
+            username: cleanStr(rawValues[i][colUser]),
+            namaPegawai: cleanStr(rawValues[i][colNama]),
+            namaSheet: cleanStr(rawValues[i][colSheet]),
+            password: dispPass || rawPass,
+            rawPass: rawPass,
+            dispPass: dispPass
+          };
+          break;
+        }
       }
     }
 
@@ -408,9 +435,10 @@ function changeCredentials(token, oldPassword, newUsername, newPassword) {
       return { success: false, message: "Data akun tidak ditemukan pada sheet Users." };
     }
 
-    // Verifikasi kesesuaian password saat ini
-    const storedPassClean = cleanPass(currentStoredUser.password);
-    if (storedPassClean !== cleanOldPass && storedPassClean.toLowerCase() !== cleanOldPass.toLowerCase()) {
+    // Verifikasi kesesuaian password saat ini secara eksak
+    const storedRaw = cleanPass(currentStoredUser.rawPass);
+    const storedDisp = cleanPass(currentStoredUser.dispPass);
+    if (cleanOldPass !== storedRaw && cleanOldPass !== storedDisp) {
       return { success: false, message: "Password saat ini salah. Perubahan kredensial ditolak." };
     }
 
@@ -434,17 +462,27 @@ function changeCredentials(token, oldPassword, newUsername, newPassword) {
     const nowTimestamp = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
 
     // TULIS PERUBAHAN LANGSUNG KE SHEET USERS
-    const lock = LockService.getScriptLock();
-    lock.tryLock(10000);
+    const lockCtx = acquireScriptLockSafe(10000);
+    if (!lockCtx.acquired) {
+      return { success: false, message: "Server sedang sibuk memproses permintaan lain. Silakan coba kembali." };
+    }
     try {
-      userSheet.getRange(userRowIndex, colUser + 1).setValue(String(targetUsername));
-      userSheet.getRange(userRowIndex, colPass + 1).setValue(String(targetPassword));
+      if (rawValues[headerRowIdx].length <= colLastChange || !rawValues[headerRowIdx][colLastChange]) {
+        userSheet.getRange(headerRowIdx + 1, colLastChange + 1).setValue("Terakhir Ganti Kredensial");
+        userSheet.getRange(headerRowIdx + 1, colLastChange + 1)
+          .setBackground("#1e40af")
+          .setFontColor("#ffffff")
+          .setFontWeight("bold");
+      }
+
+      userSheet.getRange(userRowIndex, colUser + 1).setNumberFormat("@").setValue(String(targetUsername));
+      userSheet.getRange(userRowIndex, colPass + 1).setNumberFormat("@").setValue(String(targetPassword));
       userSheet.getRange(userRowIndex, colLastChange + 1).setValue(nowTimestamp);
 
       // FLUSH LANGSUNG KE SPREADSHEET AGAR TERSIMPAN PERMANEN
       SpreadsheetApp.flush();
     } finally {
-      try { lock.releaseLock(); } catch (eLock) {}
+      releaseScriptLockSafe(lockCtx);
     }
 
     _cachedUserList = null;
@@ -537,7 +575,7 @@ function getAllUsersList(ss) {
       else if (h.includes('nama') || h.includes('pegawai')) { colNama = c; headerKeywords++; }
       else if (h.includes('role') || h.includes('jabatan')) { colRole = c; headerKeywords++; }
       else if (h.includes('unit') || h.includes('kategori')) { colUnit = c; headerKeywords++; }
-      else if (h.includes('nip') || h.includes('id')) { colNip = c; headerKeywords++; }
+      else if (h.includes('nip') || h === 'id' || h === 'id pegawai' || h === 'id_pegawai') { colNip = c; headerKeywords++; }
     }
     if (headerKeywords >= 2) {
       headerRowIdx = r;
@@ -642,6 +680,7 @@ function setupAllUsers() {
     userSheet.autoResizeColumns(1, headers.length);
     _cachedUserList = null;
     resetMemoryCache();
+    clearScriptCacheKeys(["cache_all_users_list"]);
     return "Setup Users Berhasil! " + allUsers.length + " akun default telah dibuat.";
   }
 
@@ -666,6 +705,7 @@ function setupAllUsers() {
 
   _cachedUserList = null;
   resetMemoryCache();
+  clearScriptCacheKeys(["cache_all_users_list"]);
   return "Sinkronisasi Users Berhasil! " + usersToAdd.length + " akun baru ditambahkan, total " + (existingValues.length - 1 + usersToAdd.length) + " akun aktif.";
 }
 

@@ -15,6 +15,9 @@ function getSupervisorDashboardData(token, bulan, tahun) {
     if (!session) {
       return { success: false, message: "Sesi telah berakhir. Silakan login kembali." };
     }
+    if (!isManagerSession(session)) {
+      return { success: false, message: "Akses ditolak. Hanya Pengawas atau Admin yang dapat mengakses Dashboard Supervisor." };
+    }
 
     const now = new Date();
     const selectedMonth = bulan ? Number(bulan) : (now.getMonth() + 1);
@@ -30,10 +33,7 @@ function getSupervisorDashboardData(token, bulan, tahun) {
     if (!ss) return { success: false, message: "Koneksi spreadsheet gagal." };
 
     const allUsers = getAllUsersList(ss);
-    const nonManagementStaff = allUsers.filter(u => {
-      const r = (u.role || '').toLowerCase();
-      return !r.includes('admin') && !r.includes('supervisor') && !r.includes('kabag');
-    });
+    const nonManagementStaff = allUsers.filter(u => !isManagementUser(u));
 
     let totalGlobalTarget = 0;
     let totalGlobalSelesai = 0;
@@ -56,7 +56,8 @@ function getSupervisorDashboardData(token, bulan, tahun) {
       satpamTodayList: []
     };
 
-    const todayDateNum = (now.getMonth() + 1 === selectedMonth && now.getFullYear() === selectedYear) ? now.getDate() : 31;
+    const daysInSelectedMonth = new Date(selectedYear, selectedMonth, 0).getDate();
+    const todayDateNum = (now.getMonth() + 1 === selectedMonth && now.getFullYear() === selectedYear) ? now.getDate() : daysInSelectedMonth;
 
     // Process all staff
     nonManagementStaff.forEach(emp => {
@@ -234,6 +235,9 @@ function getIntegratedMonitoringData(token, bulan, tahun, filterUnit, filterPega
     if (!session) {
       return { success: false, message: "Sesi telah berakhir. Silakan login kembali." };
     }
+    if (!isManagerSession(session)) {
+      return { success: false, message: "Akses ditolak. Hanya Pengawas atau Admin yang dapat mengakses Monitoring Terpadu." };
+    }
 
     const ss = getDb();
     if (!ss) return { success: false, message: "Koneksi spreadsheet gagal." };
@@ -243,10 +247,7 @@ function getIntegratedMonitoringData(token, bulan, tahun, filterUnit, filterPega
     const selectedYear = tahun ? Number(tahun) : now.getFullYear();
 
     const allUsers = getAllUsersList(ss);
-    let targetUsers = allUsers.filter(u => {
-      const r = (u.role || '').toLowerCase();
-      return !r.includes('admin') && !r.includes('supervisor') && !r.includes('kabag');
-    });
+    let targetUsers = allUsers.filter(u => !isManagementUser(u));
 
     if (filterUnit && filterUnit !== 'SEMUA') {
       targetUsers = targetUsers.filter(u => u.unit === filterUnit);
@@ -262,8 +263,7 @@ function getIntegratedMonitoringData(token, bulan, tahun, filterUnit, filterPega
     const daftarPegawaiFilter = [];
 
     allUsers.forEach(u => {
-      const r = (u.role || '').toLowerCase();
-      if (!r.includes('admin') && !r.includes('supervisor') && !r.includes('kabag')) {
+      if (!isManagementUser(u)) {
         daftarPegawaiFilter.push({ username: u.username, namaPegawai: u.namaPegawai, unit: u.unit });
       }
     });
@@ -473,6 +473,9 @@ function getIntegratedRekapMonitoring(token, bulan, tahun) {
     if (!session) {
       return { success: false, message: "Sesi telah berakhir. Silakan login kembali." };
     }
+    if (!isManagerSession(session)) {
+      return { success: false, message: "Akses ditolak. Hanya Pengawas atau Admin yang dapat mengakses rekapitulasi terpadu." };
+    }
 
     const now = new Date();
     const selectedMonth = bulan ? Number(bulan) : (now.getMonth() + 1);
@@ -488,10 +491,7 @@ function getIntegratedRekapMonitoring(token, bulan, tahun) {
     if (!ss) return { success: false, message: "Koneksi spreadsheet gagal." };
 
     const allUsers = getAllUsersList(ss);
-    const nonManagementStaff = allUsers.filter(u => {
-      const r = (u.role || '').toLowerCase();
-      return !r.includes('admin') && !r.includes('supervisor') && !r.includes('kabag');
-    });
+    const nonManagementStaff = allUsers.filter(u => !isManagementUser(u));
 
     let globalTotal = 0;
     let globalSelesai = 0;
@@ -509,7 +509,8 @@ function getIntegratedRekapMonitoring(token, bulan, tahun) {
       rekapHarian.push({ tanggal: d, total: 0, selesai: 0, done: 0 });
     }
 
-    const todayDateNum = (now.getMonth() + 1 === selectedMonth && now.getFullYear() === selectedYear) ? now.getDate() : 31;
+    const daysInSelectedMonth = new Date(selectedYear, selectedMonth, 0).getDate();
+    const todayDateNum = (now.getMonth() + 1 === selectedMonth && now.getFullYear() === selectedYear) ? now.getDate() : daysInSelectedMonth;
 
     // Process all staff
     nonManagementStaff.forEach(emp => {
@@ -672,8 +673,16 @@ function getEmployeeDetailProgress(token, employeeIdentifier, bulan, tahun) {
       return { success: false, message: "Nama pegawai tidak boleh kosong." };
     }
 
-    const allUsers = getAllUsersList(ss);
     const empAlpha = getAlphaOnly(employeeIdentifier);
+    if (!isManagerSession(session)) {
+      const selfUserAlpha = getAlphaOnly(session.username || '');
+      const selfNamaAlpha = getAlphaOnly(session.namaPegawai || '');
+      if (empAlpha !== selfUserAlpha && empAlpha !== selfNamaAlpha) {
+        return { success: false, message: "Akses ditolak. Anda hanya dapat melihat detail tugas Anda sendiri." };
+      }
+    }
+
+    const allUsers = getAllUsersList(ss);
 
     let targetUser = allUsers.find(u =>
       u.username === employeeIdentifier ||
@@ -788,8 +797,24 @@ function getEmployeeDetailProgress(token, employeeIdentifier, bulan, tahun) {
       }
       const parsed = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
 
-      const formattedTasks = (parsed.items || []).map(it => {
-        const isDoneToday = it.dailyStatus && (it.dailyStatus[todayDate] === '1' || it.dailyStatus[todayDate] === 1);
+      let evalDate = todayDate;
+      const itemsArr = parsed.items || [];
+      const hasScheduledOnToday = itemsArr.some(it => it.dailyStatus && it.dailyStatus[evalDate] !== undefined && it.dailyStatus[evalDate] !== '-');
+      if (!hasScheduledOnToday && parsed.activeDays && parsed.activeDays.length > 0) {
+        const candidates = isCurrentMonthYear
+          ? parsed.activeDays.filter(d => d <= todayDate).slice().reverse()
+          : parsed.activeDays;
+        for (let ci = 0; ci < candidates.length; ci++) {
+          const cd = candidates[ci];
+          if (itemsArr.some(it => it.dailyStatus && it.dailyStatus[cd] !== undefined && it.dailyStatus[cd] !== '-')) {
+            evalDate = cd;
+            break;
+          }
+        }
+      }
+
+      const formattedTasks = itemsArr.map(it => {
+        const isDoneToday = it.dailyStatus && (it.dailyStatus[evalDate] === '1' || it.dailyStatus[evalDate] === 1);
         return {
           item: it.kegiatan,
           ruangan: it.ruangan,
@@ -873,6 +898,7 @@ function getBuktiDukungForExport(ss, selectedMonth, selectedYear, targetUser, ti
 
       buktiList.push({
         taskKey: String(bRow[0] || ''),
+        timestamp: bRow[1] ? new Date(bRow[1]).toISOString() : '',
         tanggal: Number(bRow[5] || 0),
         waktu: String(bRow[6] || ''),
         unitKerja: String(bRow[7] || ''),
@@ -922,16 +948,12 @@ function getExportLaporanData(token, tipe, bulan, tahun, targetUsername, include
       "Juli", "Agustus", "September", "Oktober", "November", "Desember"
     ];
     const namaBulanStr = NAMA_BULAN[selectedMonth] || ("Bulan " + selectedMonth);
-    const userRoleLower = (session.role || '').toLowerCase();
-    const isManager = userRoleLower.includes('admin') || userRoleLower.includes('supervisor') || userRoleLower.includes('kabag') || userRoleLower.includes('humas') || userRoleLower.includes('koordinator') || userRoleLower.includes('korlap');
+    const isManager = isManagerSession(session);
 
     // JIKA TIPE 'semua' (Rekap terpadu seluruh pegawai)
     if (tipe === 'semua') {
       const allUsers = getAllUsersList(ss);
-      const nonManagementStaff = allUsers.filter(u => {
-        const r = (u.role || '').toLowerCase();
-        return !r.includes('admin') && !r.includes('supervisor') && !r.includes('kabag');
-      });
+      const nonManagementStaff = allUsers.filter(u => !isManagementUser(u));
 
       const rekapPegawai = [];
       let totalSemua = 0;
@@ -1017,7 +1039,9 @@ function getExportLaporanData(token, tipe, bulan, tahun, targetUsername, include
             persen: persenSemua
           },
           rekapPegawai: rekapPegawai,
-          buktiDukung: getBuktiDukungForExport(ss, selectedMonth, selectedYear, null, 'semua')
+          buktiDukung: isManager
+            ? getBuktiDukungForExport(ss, selectedMonth, selectedYear, null, 'semua')
+            : getBuktiDukungForExport(ss, selectedMonth, selectedYear, session, 'individu')
         }
       };
     } else {
@@ -1181,12 +1205,7 @@ function supervisorToggleStaffTaskCheck(token, payload) {
       return { success: false, message: "Sesi telah berakhir. Silakan login kembali." };
     }
 
-    const isManager = (session.role === 'Admin' ||
-                       session.role === 'Supervisor' ||
-                       session.role === 'Tim Umum dan Humas' ||
-                       session.role === 'Koordinator Lapangan');
-
-    if (!isManager) {
+    if (!isManagerSession(session)) {
       return { success: false, message: "Akses ditolak. Hanya Pengawas atau Admin yang dapat mencentang tugas pegawai." };
     }
 
@@ -1203,6 +1222,11 @@ function supervisorToggleStaffTaskCheck(token, payload) {
     const dayNum = Number(payload.dayNum || payload.tanggal || new Date().getDate());
     const monthNum = Number(payload.bulan || (new Date().getMonth() + 1));
     const yearNum = Number(payload.tahun || new Date().getFullYear());
+
+    if (isNaN(dayNum) || dayNum < 1 || dayNum > 31 || isNaN(monthNum) || monthNum < 1 || monthNum > 12 || isNaN(yearNum) || yearNum < 2020) {
+      return { success: false, message: "Periode tanggal/bulan/tahun tidak valid." };
+    }
+
     const newStatus = (payload.newStatus === true || payload.newStatus === 1 || payload.newStatus === '1' || String(payload.newStatus).toUpperCase() === 'TRUE');
     let rIdx = Number(payload.sheetRowIndex || 0);
     let cIdx = Number(payload.colIndex || 0);
@@ -1210,39 +1234,51 @@ function supervisorToggleStaffTaskCheck(token, payload) {
     const ruangan = cleanStr(payload.ruangan || 'Area Umum');
     const unitKerja = cleanStr(payload.unit || 'Kebersihan');
 
-    // 1. Temukan sheet pegawai & perbarui cell jika sheet personal ada
+    // 1. Temukan sheet pegawai & resolusi koordinat sebelum lock
     let sheetUpdated = false;
     let empSheet = null;
-    if (targetSheetName) empSheet = findSheet(ss, targetSheetName);
+    if (targetSheetName && !isSystemSheetName(targetSheetName)) {
+      empSheet = findSheet(ss, targetSheetName);
+      if (empSheet && isSystemSheetName(empSheet.getName())) empSheet = null;
+    }
     if (!empSheet) empSheet = findEmployeeSheet(ss, targetSheetName, targetNamaPegawai, targetUsername);
 
     if (empSheet) {
-      if (!rIdx || rIdx < 1 || !cIdx || cIdx < 1) {
-        const parsed = readSheetMonitoring(empSheet, monthNum, yearNum);
-        if (parsed && parsed.items) {
-          const found = parsed.items.find(i => i.kegiatan === namaTugas || getAlphaOnly(i.kegiatan) === getAlphaOnly(namaTugas));
-          if (found) {
-            rIdx = found.sheetRowIndex;
-            cIdx = (found.colMapping && found.colMapping[dayNum]) ? found.colMapping[dayNum] : (dayNum + 1);
-          }
+      const parsed = readSheetMonitoring(empSheet, monthNum, yearNum);
+      if (parsed && parsed.items) {
+        let found = null;
+        if (rIdx >= 1) {
+          found = parsed.items.find(i => i.sheetRowIndex === rIdx);
         }
-      }
-
-      if (rIdx >= 1 && cIdx >= 1) {
-        empSheet.getRange(rIdx, cIdx).setValue(newStatus);
-        sheetUpdated = true;
+        if (!found && namaTugas) {
+          found = parsed.items.find(i => i.kegiatan === namaTugas || getAlphaOnly(i.kegiatan) === getAlphaOnly(namaTugas));
+        }
+        if (found) {
+          rIdx = found.sheetRowIndex;
+          cIdx = (found.colMapping && found.colMapping[dayNum]) ? found.colMapping[dayNum] : 0;
+        } else {
+          rIdx = 0;
+          cIdx = 0;
+        }
       }
     }
 
-    // 2. Simpan / Perbarui statusPetugas di sheet ValidasiDanBuktiDukung (dengan proteksi LockService)
+    // 2. Simpan / Perbarui statusPetugas di sheet ValidasiDanBuktiDukung & empSheet (dengan proteksi LockService)
     const sh = setupBuktiDukungSheet(ss);
     const taskKey = payload.taskKey || generateTaskKey(yearNum, monthNum, dayNum, targetUsername || targetNamaPegawai, ruangan, namaTugas);
     const now = new Date();
     const supervisorName = session.namaPegawai || session.username || 'Pengawas';
 
-    const lock = LockService.getScriptLock();
-    lock.tryLock(15000);
+    const lockCtx = acquireScriptLockSafe(15000);
+    if (!lockCtx.acquired) {
+      return { success: false, message: "Server sedang sibuk memproses permintaan lain. Silakan coba kembali." };
+    }
     try {
+      if (empSheet && rIdx >= 1 && cIdx >= 1) {
+        empSheet.getRange(rIdx, cIdx).setValue(newStatus);
+        sheetUpdated = true;
+      }
+
       const values = sh.getDataRange().getValues();
       let existingRowIdx = -1;
 
@@ -1321,7 +1357,7 @@ function supervisorToggleStaffTaskCheck(token, payload) {
 
       SpreadsheetApp.flush();
     } finally {
-      try { lock.releaseLock(); } catch (eLock) {}
+      releaseScriptLockSafe(lockCtx);
     }
 
     // Invalidate script caches
@@ -1329,7 +1365,8 @@ function supervisorToggleStaffTaskCheck(token, payload) {
       "cache_spv_dash_" + monthNum + "_" + yearNum,
       "cache_rekap_terpadu_" + monthNum + "_" + yearNum,
       empSheet ? ("cache_m_" + empSheet.getName() + "_" + monthNum + "_" + yearNum) : null,
-      "cache_gen_prep_" + getAlphaOnly(targetUsername || targetNamaPegawai) + "_" + monthNum + "_" + yearNum
+      "cache_gen_prep_" + getAlphaOnly(targetUsername || targetNamaPegawai) + "_" + monthNum + "_" + yearNum,
+      "cache_gen_prep_" + getAlphaOnly(targetNamaPegawai) + "_" + monthNum + "_" + yearNum
     ]);
     resetMemoryCache();
 

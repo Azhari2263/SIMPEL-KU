@@ -173,17 +173,17 @@ function findJadwalSheet(ss) {
 
 function findEmployeeSheet(ss, namaSheet, namaPegawai, username) {
   if (!ss) return null;
-  if (namaSheet) {
+  if (namaSheet && !isSystemSheetName(namaSheet)) {
     var sh = findSheet(ss, namaSheet);
-    if (sh) return sh;
+    if (sh && !isSystemSheetName(sh.getName())) return sh;
   }
-  if (namaPegawai) {
+  if (namaPegawai && !isSystemSheetName(namaPegawai)) {
     var sh = findSheet(ss, namaPegawai);
-    if (sh) return sh;
+    if (sh && !isSystemSheetName(sh.getName())) return sh;
   }
-  if (username) {
+  if (username && !isSystemSheetName(username)) {
     var sh = findSheet(ss, username);
-    if (sh) return sh;
+    if (sh && !isSystemSheetName(sh.getName())) return sh;
   }
 
   var cs = getCachedSheets(ss);
@@ -192,10 +192,12 @@ function findEmployeeSheet(ss, namaSheet, namaPegawai, username) {
   var sAlpha = getAlphaOnly(namaSheet || '');
 
   for (var i = 0; i < cs.list.length; i++) {
-    var sNameNorm = getAlphaOnly(cs.list[i].getName());
+    var rawName = cs.list[i].getName();
+    if (isSystemSheetName(rawName)) continue;
+    var sNameNorm = getAlphaOnly(rawName);
     if (!sNameNorm) continue;
-    if (sNameNorm === uAlpha || sNameNorm === pAlpha || sNameNorm === sAlpha) return cs.list[i];
-    if (isUserAliasMatch(sNameNorm, uAlpha) || isUserAliasMatch(sNameNorm, pAlpha) || isUserAliasMatch(sNameNorm, sAlpha)) {
+    if ((uAlpha && sNameNorm === uAlpha) || (pAlpha && sNameNorm === pAlpha) || (sAlpha && sNameNorm === sAlpha)) return cs.list[i];
+    if ((uAlpha && isUserAliasMatch(sNameNorm, uAlpha)) || (pAlpha && isUserAliasMatch(sNameNorm, pAlpha)) || (sAlpha && isUserAliasMatch(sNameNorm, sAlpha))) {
       return cs.list[i];
     }
   }
@@ -203,7 +205,9 @@ function findEmployeeSheet(ss, namaSheet, namaPegawai, username) {
   if (namaPegawai) {
     var tokens = normalizeName(namaPegawai).split(/\s+/).filter(function(t) { return t.length >= 3; });
     for (var i = 0; i < cs.list.length; i++) {
-      var sNameNorm = getAlphaOnly(cs.list[i].getName());
+      var rawName2 = cs.list[i].getName();
+      if (isSystemSheetName(rawName2)) continue;
+      var sNameNorm = getAlphaOnly(rawName2);
       for (var t = 0; t < tokens.length; t++) {
         var tokNorm = getAlphaOnly(tokens[t]);
         if (tokNorm.length >= 3 && sNameNorm.indexOf(tokNorm) >= 0) {

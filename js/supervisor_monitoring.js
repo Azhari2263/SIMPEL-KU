@@ -76,7 +76,7 @@ function populateAdminFilterDropdowns(data) {
     }
 
     pegSelect.innerHTML = '<option value="SEMUA">Semua Pegawai</option>' +
-      filteredPeg.map(p => `<option value="${escapeHtml(p.username)}" ${p.username === cur ? 'selected' : ''}>${escapeHtml(p.namaPegawai)} (${p.unit})</option>`).join('');
+      filteredPeg.map(p => `<option value="${escapeHtml(p.username)}" ${p.username === cur ? 'selected' : ''}>${escapeHtml(p.namaPegawai)} (${escapeHtml(p.unit)})</option>`).join('');
   }
 
   populateRuanganFilterDropdown(data);
@@ -224,7 +224,7 @@ function renderIntegratedMonitoringUI() {
       if (!tbody) return;
 
       if (!cachedIntegratedMonitoringData || !cachedIntegratedMonitoringData.items || !cachedIntegratedMonitoringData.items.length) {
-        tbody.innerHTML = '<tr><td colspan="7" class="py-8 text-center text-slate-400">Tidak ada data checklist ditemukan.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="9" class="py-8 text-center text-slate-400">Tidak ada data checklist ditemukan.</td></tr>';
         if (countBadge) countBadge.innerText = '0 Item';
         return;
       }
@@ -619,8 +619,7 @@ function renderIntegratedMonitoringUI() {
       if (mSel) mSel.value = curMonth;
       if (ySel) ySel.value = curYear;
 
-      const role = (currentUser?.role || '').toLowerCase();
-      const isManager = role.includes('admin') || role.includes('supervisor') || role.includes('kabag') || role.includes('umum');
+      const isManager = isManagerRole(currentUser);
 
       const scopeWrapper = document.getElementById('exportScopeWrapper');
       const empWrapper = document.getElementById('exportEmployeeSelectWrapper');
@@ -733,8 +732,7 @@ function renderIntegratedMonitoringUI() {
 
       const reqId = ++_exportPreviewReqCounter;
 
-      const role = (currentUser?.role || '').toLowerCase();
-      const isManager = role.includes('admin') || role.includes('supervisor') || role.includes('kabag') || role.includes('umum');
+      const isManager = isManagerRole(currentUser);
       let scope = document.querySelector('input[name="exportScope"]:checked')?.value || 'semua';
       if (!isManager) scope = 'individu';
 
@@ -776,13 +774,14 @@ function renderIntegratedMonitoringUI() {
         if (res && res.success && res.data) {
           _lastExportReportData = res.data;
           previewArea.innerHTML = renderLaporanPreviewHtml(res.data);
+          if (_isGeneratingDokumen || _isGeneratingKipapp) return;
           if (scope === 'individu' && typeof applySavedGeneratedDocsState === 'function') {
             applySavedGeneratedDocsState(res.data.generatedStatus || null);
           } else if (typeof resetSavedDocsUiState === 'function') {
             resetSavedDocsUiState(false);
           }
         } else {
-          if (typeof resetSavedDocsUiState === 'function') resetSavedDocsUiState(false);
+          if (!_isGeneratingDokumen && !_isGeneratingKipapp && typeof resetSavedDocsUiState === 'function') resetSavedDocsUiState(false);
           previewArea.innerHTML = `
             <div class="p-6 text-center text-xs text-rose-500 font-medium">
               <i class="fa-solid fa-circle-exclamation mr-1"></i>${escapeHtml(res?.message || 'Gagal memuat pratinjau laporan.')}
@@ -939,7 +938,9 @@ function renderIntegratedMonitoringUI() {
       const groupsHtml = taskNames.map((taskName, gIdx) => {
         const items = groups[taskName];
         const cards = items.map(it => {
-          const imgUrl = it.thumbnailUrl || it.fileUrl || '';
+          const rawImgUrl = it.thumbnailUrl || it.fileUrl || '';
+          const imgUrl = isSafeHttpUrl(rawImgUrl) ? rawImgUrl : '';
+          const safeFileHref = isSafeHttpUrl(it.fileUrl) ? it.fileUrl : '';
           const statusBadge = it.statusPengawas
             ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold">✓ Validasi Pengawas</span>'
             : '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-medium">⏳ Menunggu Validasi</span>';
@@ -948,12 +949,12 @@ function renderIntegratedMonitoringUI() {
             <div class="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs hover:shadow-xs transition flex flex-col">
               <div class="relative bg-slate-950 flex items-center justify-center h-48 overflow-hidden">
                 ${imgUrl ? `
-                  <img src="${imgUrl}" alt="Bukti ${escapeHtml(it.namaTugas)}" class="w-full h-full object-contain mx-auto" loading="lazy" onerror="this.onerror=null; this.src='img/logo_simpelku.png';">
+                  <img src="${escapeHtml(imgUrl)}" alt="Bukti ${escapeHtml(it.namaTugas)}" class="w-full h-full object-contain mx-auto" loading="lazy" onerror="this.onerror=null; this.style.display='none';">
                 ` : `
                   <div class="text-slate-400 text-xs flex flex-col items-center"><i class="fa-solid fa-image text-2xl mb-1"></i>Foto tidak tersedia</div>
                 `}
                 <span class="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-slate-900/85 text-white text-[10px] font-bold backdrop-blur-xs">
-                  Tgl ${it.tanggal || '-'}
+                  Tgl ${escapeHtml(String(it.tanggal || '-'))}
                 </span>
               </div>
               <div class="p-3 text-[11px] space-y-1.5 flex-1 flex flex-col justify-between">
@@ -984,9 +985,9 @@ function renderIntegratedMonitoringUI() {
                     </div>
                   ` : ''}
                 </div>
-                ${it.fileUrl ? `
+                ${safeFileHref ? `
                   <div class="pt-2 border-t border-slate-100 mt-2">
-                    <a href="${it.fileUrl}" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:text-blue-800 font-bold inline-flex items-center gap-1 text-[10px]">
+                    <a href="${escapeHtml(safeFileHref)}" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:text-blue-800 font-bold inline-flex items-center gap-1 text-[10px]">
                       <i class="fa-solid fa-arrow-up-right-from-square"></i> Buka Foto di Google Drive
                     </a>
                   </div>
@@ -1070,7 +1071,9 @@ function renderIntegratedMonitoringUI() {
       const groupsHtml = taskNames.map((taskName, gIdx) => {
         const items = groups[taskName];
         const cards = items.map(it => {
-          const imgUrl = it.thumbnailUrl || it.fileUrl || '';
+          const rawImgUrl = it.thumbnailUrl || it.fileUrl || '';
+          const imgUrl = isSafeHttpUrl(rawImgUrl) ? rawImgUrl : '';
+          const safeFileHref = isSafeHttpUrl(it.fileUrl) ? it.fileUrl : '';
           const statusText = it.statusPengawas
             ? `<span style="color: #047857; font-weight: bold;">&#10003; Divalidasi Pengawas${it.namaPengawas ? ': ' + escapeHtml(it.namaPengawas) : ''}</span>`
             : `<span style="color: #d97706; font-weight: 600;">&#9203; Menunggu Validasi</span>`;
@@ -1079,7 +1082,7 @@ function renderIntegratedMonitoringUI() {
             <div class="print-photo-card">
               <div class="print-photo-box">
                 ${imgUrl ? `
-                  <img src="${imgUrl}" alt="Foto Bukti" class="print-photo-img" onerror="this.onerror=null; this.src='img/logo_simpelku.png';">
+                  <img src="${escapeHtml(imgUrl)}" alt="Foto Bukti" class="print-photo-img" onerror="this.onerror=null; this.style.display='none';">
                 ` : `
                   <div style="height: 180px; display: flex; align-items: center; justify-content: center; color: #94a3b8; font-size: 8pt;">Foto tidak tersedia</div>
                 `}
@@ -1093,7 +1096,7 @@ function renderIntegratedMonitoringUI() {
                 <div><strong>Petugas:</strong> ${escapeHtml(it.namaPegawai || '-')}</div>
                 ${it.lokasi ? `<div style="font-size: 7pt; color: #64748b;"><strong>Lokasi:</strong> ${escapeHtml(it.lokasi)} ${it.koordinat ? `(${escapeHtml(it.koordinat)})` : ''}</div>` : ''}
                 ${it.catatan ? `<div style="font-size: 7pt; color: #64748b; font-style: italic;"><strong>Catatan:</strong> "${escapeHtml(it.catatan)}"</div>` : ''}
-                ${it.fileUrl ? `<div style="margin-top: 3px; font-size: 7pt;"><a href="${it.fileUrl}" target="_blank" style="color: #2563eb; text-decoration: none;">&#128279; Tautan Berkas Google Drive</a></div>` : ''}
+                ${safeFileHref ? `<div style="margin-top: 3px; font-size: 7pt;"><a href="${escapeHtml(safeFileHref)}" target="_blank" rel="noopener noreferrer" style="color: #2563eb; text-decoration: none;">&#128279; Tautan Berkas Google Drive</a></div>` : ''}
               </div>
             </div>
           `;
@@ -1176,14 +1179,14 @@ function renderIntegratedMonitoringUI() {
           const bgClass = (counter % 2 === 1) ? 'class="bg-alt"' : '';
           const tglWaktu = formatBuktiDateTime(it, periode);
           const statusText = it.statusPengawas ? `Divalidasi (${escapeHtml(it.namaPengawas || 'Pengawas')})` : 'Menunggu Validasi';
-          const linkDrive = it.fileUrl ? `<a href="${it.fileUrl}">Buka Foto Drive</a>` : '-';
+          const linkDrive = isSafeHttpUrl(it.fileUrl) ? `<a href="${escapeHtml(it.fileUrl)}">Buka Foto Drive</a>` : '-';
 
           rowsHtml += `
             <tr ${bgClass}>
               <td class="text-center">${counter}</td>
               <td class="text-left font-bold">${escapeHtml(taskName)}</td>
               <td class="text-left">${escapeHtml(it.ruangan || '-')}</td>
-              <td class="text-center">${tglWaktu}</td>
+              <td class="text-center">${escapeHtml(tglWaktu)}</td>
               <td class="text-left">${escapeHtml(it.namaPegawai || '-')}</td>
               <td class="text-left">${escapeHtml(it.lokasi || '-')} ${it.koordinat ? `(${escapeHtml(it.koordinat)})` : ''}</td>
               <td class="text-center font-bold" style="color: ${it.statusPengawas ? '#047857' : '#d97706'};">${statusText}</td>
@@ -1417,29 +1420,6 @@ function renderIntegratedMonitoringUI() {
           <!-- TABEL DATA -->
           ${tableHtml}
 
-          <!-- LEMBAR PENGESAHAN TANDA TANGAN (Format Resmi BPS) -->
-          <div class="pt-6 grid grid-cols-2 gap-4 text-xs text-center border-t border-slate-200 mt-6">
-            <div>
-              <p class="font-medium text-slate-600">
-                <span class="text-[11px] text-slate-400 block mb-0.5">Petugas Pelaksana:</span>
-                <strong class="text-slate-900">${isSemua ? 'Supervisor Operasional' : `Petugas ${escapeHtml(d.pegawai?.unit || 'Operasional')}`}</strong>
-              </p>
-              <div class="h-16"></div>
-              <p class="font-bold underline text-slate-900">( ${isSemua ? 'Supervisor Operasional' : escapeHtml(d.pegawai?.namaPegawai || 'Petugas')} )</p>
-              <p class="text-[10px] text-slate-400 mt-0.5">${isSemua ? 'Koordinator Lapangan' : `@${escapeHtml(d.pegawai?.username || '')}`}</p>
-            </div>
-            <div>
-              <p class="font-medium text-slate-600">
-                Pontianak, ${new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}<br>
-                Mengetahui,<br>
-                <strong class="text-slate-900">Kasubbag Umum BPS Prov. Kalbar</strong>
-              </p>
-              <div class="h-16"></div>
-              <p class="font-bold underline text-slate-900">( .................................................... )</p>
-              <p class="text-[10px] text-slate-400 mt-0.5">NIP. ........................................</p>
-            </div>
-          </div>
-
           <!-- LAMPIRAN BUKTI DUKUNG DOKUMENTASI FOTO (DIKELOMPOKKAN BERDASARKAN TUGAS) -->
           ${renderLampiranHtmlForPreview(d.buktiDukung, periode)}
         </div>
@@ -1447,8 +1427,7 @@ function renderIntegratedMonitoringUI() {
     }
 
     async function runExportLaporan(format) {
-      const role = (currentUser?.role || '').toLowerCase();
-      const isManager = role.includes('admin') || role.includes('supervisor') || role.includes('kabag') || role.includes('umum');
+      const isManager = isManagerRole(currentUser);
       let scope = document.querySelector('input[name="exportScope"]:checked')?.value || 'semua';
       if (!isManager) scope = 'individu';
 
@@ -1514,9 +1493,11 @@ function renderIntegratedMonitoringUI() {
       const summary = d.summary || {};
 
       let sheetName = isSemua ? 'Rekap_Semua_Pegawai' : 'Detail_Tugas_Individu';
+      const safePegSlug = String(d.pegawai?.namaPegawai || 'Pegawai').replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const safeMonthSlug = String(periode.namaBulan || 'Bulan').replace(/[^a-zA-Z0-9_-]+/g, '_');
       let fileName = isSemua 
-        ? `SIMPELKU_Rekap_Semua_Pegawai_${periode.namaBulan || 'Bulan'}_${periode.tahun || 'Tahun'}.xls`
-        : `SIMPELKU_Laporan_${(d.pegawai?.namaPegawai || 'Pegawai').replace(/\s+/g, '_')}_${periode.namaBulan || 'Bulan'}_${periode.tahun || 'Tahun'}.xls`;
+        ? `SIMPELKU_Rekap_Semua_Pegawai_${safeMonthSlug}_${periode.tahun || 'Tahun'}.xls`
+        : `SIMPELKU_Laporan_${safePegSlug}_${safeMonthSlug}_${periode.tahun || 'Tahun'}.xls`;
 
       let tableHtml = '';
 
@@ -1700,24 +1681,6 @@ function renderIntegratedMonitoringUI() {
 
           ${tableHtml}
 
-          <table style="border: none; margin-top: 30px;">
-            <tr>
-              <td colspan="${isSemua ? 3 : 5}" style="border: none; text-align: center; font-size: 10pt;">
-                Petugas Pelaksana:<br>
-                <strong>${isSemua ? 'Supervisor Operasional' : `Petugas ${escapeHtml(d.pegawai?.unit || 'Operasional')}`}</strong><br><br><br><br>
-                <strong>( ${isSemua ? 'Supervisor Operasional' : escapeHtml(d.pegawai?.namaPegawai || 'Petugas')} )</strong><br>
-                ${isSemua ? 'Koordinator Lapangan' : `@${escapeHtml(d.pegawai?.username || '')}`}
-              </td>
-              <td colspan="${isSemua ? 2 : Math.max(1, (periode.daysInMonth || 31) - 4)}" style="border: none;"></td>
-              <td colspan="${isSemua ? 3 : 5}" style="border: none; text-align: center; font-size: 10pt;">
-                Pontianak, ${new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}<br>
-                Mengetahui,<br><strong>Kasubbag Umum BPS Prov. Kalbar</strong><br><br><br><br>
-                <strong>( .................................................... )</strong><br>
-                NIP. ........................................
-              </td>
-            </tr>
-          </table>
-
           ${renderLampiranHtmlForExcel(d.buktiDukung, periode, isSemua ? 8 : (7 + (periode.daysInMonth || 31)))}
         \x3C/body\x3E
         \x3C/html\x3E
@@ -1865,9 +1828,6 @@ function renderIntegratedMonitoringUI() {
           </table>
         `;
       }
-
-      const namaTandaTanganKiri = isSemua ? 'Supervisor Operasional' : escapeHtml(d.pegawai?.namaPegawai || 'Petugas');
-      const jabatanKiri = isSemua ? 'Koordinator Monitoring' : `Petugas ${escapeHtml(d.pegawai?.unit || 'Operasional')}`;
 
       const printHtml = `
         \x3C!DOCTYPE html>
@@ -2019,29 +1979,6 @@ function renderIntegratedMonitoringUI() {
               border-top: 2px solid #94a3b8;
             }
 
-            .sig-section {
-              margin-top: 30px;
-              display: flex;
-              justify-content: space-between;
-              page-break-inside: avoid;
-            }
-            .sig-box {
-              width: 240px;
-              text-align: center;
-              font-size: 9pt;
-            }
-            .sig-space { height: 55px; }
-            .sig-name {
-              font-weight: 700;
-              text-decoration: underline;
-              margin: 0;
-            }
-            .sig-title {
-              font-size: 8pt;
-              color: #64748b;
-              margin-top: 2px;
-            }
-
             /* Lampiran Foto Bukti Dukung Cetak Styling */
             .print-task-group {
               margin-bottom: 16px;
@@ -2104,8 +2041,10 @@ function renderIntegratedMonitoringUI() {
             @media print {
               .no-print { display: none !important; }
               body { padding: 0; }
-              -webkit-print-color-adjust: exact;
-              print-color-adjust: exact;
+              * {
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+              }
             }
           </style>
         \x3C/head\x3E
@@ -2166,29 +2105,6 @@ function renderIntegratedMonitoringUI() {
           </div>
 
           ${contentTableHtml}
-
-          <!-- LEMBAR PENGESAHAN TANDA TANGAN (Format Resmi BPS) -->
-          <div class="sig-section">
-            <div class="sig-box">
-              <p style="margin: 0;">
-                <span style="font-size: 8pt; color: #64748b; display: block; margin-bottom: 2px;">Petugas Pelaksana:</span>
-                <strong>${jabatanKiri}</strong>
-              </p>
-              <div class="sig-space"></div>
-              <p class="sig-name">( ${namaTandaTanganKiri} )</p>
-              <p class="sig-title">${isSemua ? 'Koordinator Tim' : `@${escapeHtml(d.pegawai?.username || '')}`}</p>
-            </div>
-            <div class="sig-box">
-              <p style="margin: 0;">
-                Pontianak, ${tglCetakStr}<br>
-                Mengetahui,<br>
-                <strong>Kasubbag Umum BPS Prov. Kalbar</strong>
-              </p>
-              <div class="sig-space"></div>
-              <p class="sig-name">( .................................................... )</p>
-              <p class="sig-title">NIP. ........................................</p>
-            </div>
-          </div>
 
           <!-- LAMPIRAN DOKUMENTASI FOTO BUKTI DUKUNG PELAKSANAAN TUGAS -->
           ${renderLampiranHtmlForPrint(d.buktiDukung, periode)}
@@ -2263,13 +2179,28 @@ function renderIntegratedMonitoringUI() {
       `;
     }
 
-    function renderBatchErrorUI(tipe, failedIndex, total, errorMsg) {
+    function resetExportModuleState() {
+      _lastExportReportData = null;
+      _currentGeneratedStatus = null;
+      _lastGeneratedDokumenData = null;
+      _isGeneratingDokumen = false;
+      _isGeneratingKipapp = false;
+      _accumulatedDocItems = [];
+      _accumulatedDocData = null;
+      _accumulatedKipappItems = [];
+      _accumulatedKipappData = null;
+      _exportPreviewReqCounter++;
+      window._currentFilteredSupervisorItems = [];
+    }
+
+    function renderBatchErrorUI(tipe, failedIndex, total, errorMsg, forceRegen = false) {
       const resArea = document.getElementById('rekapKegiatanResultArea');
       if (!resArea) return;
 
       const isPdf = (tipe === 'kipapp');
-      const resumeFn = isPdf ? `executeGenerateKipappDanPdf(${failedIndex})` : `executeGenerateDokumenPerKegiatan(${failedIndex})`;
-      const restartFn = isPdf ? `executeGenerateKipappDanPdf(0)` : `executeGenerateDokumenPerKegiatan(0)`;
+      const forceArg = Boolean(forceRegen);
+      const resumeFn = isPdf ? `executeGenerateKipappDanPdf(${failedIndex}, ${forceArg})` : `executeGenerateDokumenPerKegiatan(${failedIndex}, ${forceArg})`;
+      const restartFn = isPdf ? `executeGenerateKipappDanPdf(0, ${forceArg})` : `executeGenerateDokumenPerKegiatan(0, ${forceArg})`;
 
       resArea.innerHTML = `
         <div class="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 space-y-2.5">
@@ -2424,8 +2355,7 @@ function renderIntegratedMonitoringUI() {
         return;
       }
 
-      const role = (currentUser?.role || '').toLowerCase();
-      const isManager = role.includes('admin') || role.includes('supervisor') || role.includes('kabag') || role.includes('umum');
+      const isManager = isManagerRole(currentUser);
 
       let scope = document.querySelector('input[name="exportScope"]:checked')?.value || 'individu';
       if (!isManager) scope = 'individu';
@@ -2439,12 +2369,15 @@ function renderIntegratedMonitoringUI() {
         }
       } else {
         const radioIndividu = document.getElementById('radioScopeIndividu');
+        const empWrapper = document.getElementById('exportEmployeeSelectWrapper');
         if (radioIndividu) {
           radioIndividu.checked = true;
-          onExportScopeChange();
-          targetUser = document.getElementById('exportEmployeeSelect')?.value || currentUser?.username;
         }
+        if (empWrapper) empWrapper.classList.remove('hidden');
+        if (isManager) populateExportEmployeeSelect();
+        targetUser = document.getElementById('exportEmployeeSelect')?.value || currentUser?.username;
       }
+      _exportPreviewReqCounter++;
 
       const bulan = document.getElementById('exportMonthSelect')?.value || (new Date().getMonth() + 1);
       const tahun = document.getElementById('exportYearSelect')?.value || new Date().getFullYear();
@@ -2530,8 +2463,12 @@ function renderIntegratedMonitoringUI() {
           if (!batchSuccess) {
             _isGeneratingDokumen = false;
             updateDocGenButtonsFromStatus(_currentGeneratedStatus);
-            renderBatchErrorUI('docs', startIndex, totalItems, lastErrorMessage);
-            showToast('Gagal memproses kegiatan: ' + lastErrorMessage, 'error');
+            renderBatchErrorUI('docs', startIndex, totalItems, lastErrorMessage, forceRegen);
+            if (lastErrorMessage && lastErrorMessage.includes('Sesi')) {
+              handleApiError({ message: lastErrorMessage });
+            } else {
+              showToast('Gagal memproses kegiatan: ' + lastErrorMessage, 'error');
+            }
             return;
           }
 
@@ -2584,7 +2521,7 @@ function renderIntegratedMonitoringUI() {
       } catch (fatalErr) {
         _isGeneratingDokumen = false;
         updateDocGenButtonsFromStatus(_currentGeneratedStatus);
-        renderBatchErrorUI('docs', startIndex, totalItems, fatalErr.message);
+        renderBatchErrorUI('docs', startIndex, totalItems, fatalErr.message, forceRegen);
         showToast('Kesalahan: ' + fatalErr.message, 'error');
       }
     }
@@ -2614,10 +2551,11 @@ function renderIntegratedMonitoringUI() {
               <span class="text-[10px] text-slate-500">${it.kuantitas} checklist terlaksana &bull; ${it.totalFoto} foto terlampir &bull; Status: <strong class="${statusCls}">${statusLbl}</strong></span>
             </div>
           </div>
-          <a href="${it.docUrl}" target="_blank" class="px-2.5 py-1 bg-white hover:bg-blue-50 text-blue-700 font-bold rounded-lg border border-blue-200 transition flex items-center gap-1 text-[10px] flex-shrink-0 ml-2 shadow-2xs">
+          ${isSafeHttpUrl(it.docUrl) ? `
+          <a href="${escapeHtml(it.docUrl)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 bg-white hover:bg-blue-50 text-blue-700 font-bold rounded-lg border border-blue-200 transition flex items-center gap-1 text-[10px] flex-shrink-0 ml-2 shadow-2xs">
             <i class="fa-solid fa-arrow-up-right-from-square"></i>
             <span>Buka Docs</span>
-          </a>
+          </a>` : ''}
         </div>
       `;
       }).join('');
@@ -2634,8 +2572,8 @@ function renderIntegratedMonitoringUI() {
               <p class="text-[10px] text-slate-500 mt-0.5">Setiap kegiatan tersimpan tersendiri dalam folder Bukti Dukung tanpa duplikasi.</p>
             </div>
             <div class="flex items-center gap-2">
-              ${d.folderBuktiDukungUrl ? `
-                <a href="${d.folderBuktiDukungUrl}" target="_blank" class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg border border-slate-300 transition flex items-center gap-1 text-[10px] shadow-2xs">
+              ${isSafeHttpUrl(d.folderBuktiDukungUrl) ? `
+                <a href="${escapeHtml(d.folderBuktiDukungUrl)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg border border-slate-300 transition flex items-center gap-1 text-[10px] shadow-2xs">
                   <i class="fa-solid fa-folder-open text-amber-600"></i>
                   <span>Folder Bukti Dukung</span>
                 </a>
@@ -2666,8 +2604,7 @@ function renderIntegratedMonitoringUI() {
         return;
       }
 
-      const role = (currentUser?.role || '').toLowerCase();
-      const isManager = role.includes('admin') || role.includes('supervisor') || role.includes('kabag') || role.includes('umum');
+      const isManager = isManagerRole(currentUser);
 
       let scope = document.querySelector('input[name="exportScope"]:checked')?.value || 'individu';
       if (!isManager) scope = 'individu';
@@ -2680,8 +2617,14 @@ function renderIntegratedMonitoringUI() {
           targetUser = currentUser?.username;
         }
       } else {
+        const radioIndividu = document.getElementById('radioScopeIndividu');
+        const empWrapper = document.getElementById('exportEmployeeSelectWrapper');
+        if (radioIndividu) radioIndividu.checked = true;
+        if (empWrapper) empWrapper.classList.remove('hidden');
+        if (isManager) populateExportEmployeeSelect();
         targetUser = document.getElementById('exportEmployeeSelect')?.value || currentUser?.username;
       }
+      _exportPreviewReqCounter++;
 
       const bulan = document.getElementById('exportMonthSelect')?.value || (new Date().getMonth() + 1);
       const tahun = document.getElementById('exportYearSelect')?.value || new Date().getFullYear();
@@ -2766,8 +2709,12 @@ function renderIntegratedMonitoringUI() {
           if (!batchSuccess) {
             _isGeneratingKipapp = false;
             updateDocGenButtonsFromStatus(_currentGeneratedStatus);
-            renderBatchErrorUI('kipapp', startIndex, totalItems, lastErrorMessage);
-            showToast('Gagal memproses Kipapp & PDF: ' + lastErrorMessage, 'error');
+            renderBatchErrorUI('kipapp', startIndex, totalItems, lastErrorMessage, forceRegen);
+            if (lastErrorMessage && lastErrorMessage.includes('Sesi')) {
+              handleApiError({ message: lastErrorMessage });
+            } else {
+              showToast('Gagal memproses Kipapp & PDF: ' + lastErrorMessage, 'error');
+            }
             return;
           }
 
@@ -2814,7 +2761,7 @@ function renderIntegratedMonitoringUI() {
       } catch (fatalErr) {
         _isGeneratingKipapp = false;
         updateDocGenButtonsFromStatus(_currentGeneratedStatus);
-        renderBatchErrorUI('kipapp', startIndex, totalItems, fatalErr.message);
+        renderBatchErrorUI('kipapp', startIndex, totalItems, fatalErr.message, forceRegen);
         showToast('Kesalahan: ' + fatalErr.message, 'error');
       }
     }
@@ -2878,14 +2825,14 @@ function renderIntegratedMonitoringUI() {
               </p>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
-              ${d.kipappUrl ? `
-                <a href="${d.kipappUrl}" target="_blank" class="px-3 py-1.5 bg-white text-emerald-800 hover:bg-emerald-50 rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-xs">
+              ${isSafeHttpUrl(d.kipappUrl) ? `
+                <a href="${escapeHtml(d.kipappUrl)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 bg-white text-emerald-800 hover:bg-emerald-50 rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-xs">
                   <i class="fa-solid fa-file-excel text-emerald-600"></i>
                   <span>Buka Google Sheets Kipapp</span>
                 </a>
               ` : ''}
-              ${xlsxDownloadUrl ? `
-                <a href="${xlsxDownloadUrl}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 bg-emerald-700/80 hover:bg-emerald-800 text-white border border-white/25 rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-xs">
+              ${isSafeHttpUrl(xlsxDownloadUrl) ? `
+                <a href="${escapeHtml(xlsxDownloadUrl)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 bg-emerald-700/80 hover:bg-emerald-800 text-white border border-white/25 rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-xs">
                   <i class="fa-solid fa-download"></i>
                   <span>Unduh Excel (.xlsx)</span>
                 </a>
@@ -2895,8 +2842,8 @@ function renderIntegratedMonitoringUI() {
 
           <!-- Tombol Pintasan Folder Drive -->
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-            ${d.kipappUrl ? `
-              <a href="${d.kipappUrl}" target="_blank" class="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/70 transition flex items-center gap-2">
+            ${isSafeHttpUrl(d.kipappUrl) ? `
+              <a href="${escapeHtml(d.kipappUrl)}" target="_blank" rel="noopener noreferrer" class="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/70 transition flex items-center gap-2">
                 <i class="fa-solid fa-table text-emerald-600 text-base"></i>
                 <div class="truncate">
                   <strong class="font-bold text-slate-800 block text-[11px] truncate">File Kipapp (Sheets)</strong>
@@ -2904,8 +2851,8 @@ function renderIntegratedMonitoringUI() {
                 </div>
               </a>
             ` : ''}
-            ${d.folderPdfUrl ? `
-              <a href="${d.folderPdfUrl}" target="_blank" class="p-2.5 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100/70 transition flex items-center gap-2">
+            ${isSafeHttpUrl(d.folderPdfUrl) ? `
+              <a href="${escapeHtml(d.folderPdfUrl)}" target="_blank" rel="noopener noreferrer" class="p-2.5 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100/70 transition flex items-center gap-2">
                 <i class="fa-solid fa-file-pdf text-rose-600 text-base"></i>
                 <div class="truncate">
                   <strong class="font-bold text-slate-800 block text-[11px] truncate">Folder Bukti Dukung PDF</strong>
@@ -2913,8 +2860,8 @@ function renderIntegratedMonitoringUI() {
                 </div>
               </a>
             ` : ''}
-            ${d.folderBuktiDukungUrl ? `
-              <a href="${d.folderBuktiDukungUrl}" target="_blank" class="p-2.5 rounded-xl border border-blue-200 bg-blue-50/70 hover:bg-blue-100/70 transition flex items-center gap-2">
+            ${isSafeHttpUrl(d.folderBuktiDukungUrl) ? `
+              <a href="${escapeHtml(d.folderBuktiDukungUrl)}" target="_blank" rel="noopener noreferrer" class="p-2.5 rounded-xl border border-blue-200 bg-blue-50/70 hover:bg-blue-100/70 transition flex items-center gap-1.5">
                 <i class="fa-solid fa-folder-open text-blue-600 text-base"></i>
                 <div class="truncate">
                   <strong class="font-bold text-slate-800 block text-[11px] truncate">Folder Bukti Dukung Docs</strong>

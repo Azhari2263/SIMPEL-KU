@@ -11,6 +11,33 @@ function showLoginPage() {
       sessionStorage.clear();
       sessionToken = null;
       currentUser = null;
+      activeView = 'dashboard';
+      cachedMonitoringData = null;
+      cachedKeamananData = null;
+      cachedInspeksiData = null;
+      cachedSupervisorData = null;
+      cachedSupervisorPegawai = [];
+      cachedIntegratedMonitoringData = null;
+      cachedSecurityMatrix = null;
+      currentUploadTaskPayload = null;
+      currentCapturedBase64 = null;
+      currentPhotoMetadata = null;
+
+      if (typeof clearManagerClientCache === 'function') clearManagerClientCache();
+      if (typeof resetExportModuleState === 'function') resetExportModuleState();
+      if (typeof chartTrenInstance !== 'undefined' && chartTrenInstance) {
+        try { chartTrenInstance.destroy(); } catch (e) {}
+        chartTrenInstance = null;
+      }
+      if (typeof chartRuanganInstance !== 'undefined' && chartRuanganInstance) {
+        try { chartRuanganInstance.destroy(); } catch (e) {}
+        chartRuanganInstance = null;
+      }
+
+      ['exportEmployeeSelect', 'previewEmployeeSelect', 'adminFilterPegawai', 'adminFilterRuangan', 'filterRuangan'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = (id === 'adminFilterPegawai' ? '<option value="SEMUA">Semua Pegawai</option>' : (id === 'adminFilterRuangan' || id === 'filterRuangan' ? '<option value="SEMUA">Semua Ruangan</option>' : ''));
+      });
     }
 
 function initAuthenticatedApp() {

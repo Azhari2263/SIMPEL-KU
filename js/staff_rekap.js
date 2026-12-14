@@ -95,9 +95,12 @@ function renderRekapCharts(data) {
       }
 
       const canvasTren = document.getElementById('chartTrenHarian');
+      if (chartTrenInstance) {
+        chartTrenInstance.destroy();
+        chartTrenInstance = null;
+      }
       if (canvasTren && data.rekapHarian && data.rekapHarian.length) {
         const ctxTren = canvasTren.getContext('2d');
-        if (chartTrenInstance) chartTrenInstance.destroy();
 
         const labelsHarian = data.rekapHarian.map(h => 'Tgl ' + (h.hari !== undefined ? h.hari : (h.tanggal !== undefined ? h.tanggal : '')));
         const dataHarian = data.rekapHarian.map(h => (h.selesai !== undefined ? h.selesai : (h.done || 0)));
@@ -130,9 +133,12 @@ function renderRekapCharts(data) {
       }
 
       const canvasRuang = document.getElementById('chartRuangan');
+      if (chartRuangInstance) {
+        chartRuanganInstance.destroy();
+        chartRuanganInstance = null;
+      }
       if (canvasRuang && data.rekapRuangan && data.rekapRuangan.length) {
         const ctxRuang = canvasRuang.getContext('2d');
-        if (chartRuanganInstance) chartRuanganInstance.destroy();
 
         const labelsRuang = data.rekapRuangan.map(r => r.ruangan);
         const dataRuangSelesai = data.rekapRuangan.map(r => (r.selesai !== undefined ? r.selesai : (r.done || 0)));
@@ -170,7 +176,18 @@ function renderRekapCharts(data) {
       }
     }
 
+let _activeRekapTab = 'ruangan';
+
+function refreshActiveRekapSubTab() {
+  if (_activeRekapTab === 'pegawai') {
+    loadRekapPegawaiTab();
+  } else if (_activeRekapTab === 'preview') {
+    initInlineLaporanPreview();
+  }
+}
+
 function switchRekapTab(tab) {
+  _activeRekapTab = tab;
   const tabs = [
     { id: 'ruangan', btn: 'btnTabRekapRuangan', sec: 'rekapTabRuanganSection' },
     { id: 'pegawai', btn: 'btnTabRekapPegawai', sec: 'rekapTabPegawaiSection' },
@@ -328,7 +345,7 @@ function renderRekapPegawaiTable(listPegawai, summary) {
           <span class="px-2.5 py-1 rounded-full text-[11px] font-bold border ${statusClass}">${escapeHtml(p.status || '-')}</span>
         </td>
         <td class="p-3.5 text-center">
-          <button onclick="openExportModal('${escapeHtml(p.username)}')" class="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-bold transition cursor-pointer">
+          <button data-username="${escapeHtml(p.username)}" onclick="openExportModal(this.dataset.username)" class="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-bold transition cursor-pointer">
             <i class="fa-solid fa-file-export mr-1"></i> Cetak
           </button>
         </td>
@@ -371,12 +388,25 @@ function populateInlinePreviewEmployeeSelect() {
     else wrapper.classList.add('hidden');
   }
 
-  // Populate options from export modal selector if available
-  const exportEmpSel = document.getElementById('exportEmployeeSelect');
-  if (exportEmpSel && exportEmpSel.options.length > 0) {
-    sel.innerHTML = exportEmpSel.innerHTML;
+  // Populate options cleanly according to role
+  const curSelected = sel.value;
+  if (isManagerRole(currentUser)) {
+    if (typeof populateExportEmployeeSelect === 'function') {
+      const exportEmpSel = document.getElementById('exportEmployeeSelect');
+      if (!exportEmpSel || exportEmpSel.options.length <= 1) {
+        populateExportEmployeeSelect(curSelected || null);
+      }
+      if (exportEmpSel && exportEmpSel.options.length > 0) {
+        sel.innerHTML = exportEmpSel.innerHTML;
+      }
+    }
+    if (sel.options.length === 0) {
+      sel.innerHTML = `<option value="${escapeHtml(currentUser?.username || '')}">${escapeHtml(currentUser?.namaPegawai || 'Saya')}</option>`;
+    } else if (curSelected) {
+      sel.value = curSelected;
+    }
   } else {
-    sel.innerHTML = `<option value="${currentUser?.username || ''}">${escapeHtml(currentUser?.namaPegawai || 'Saya')}</option>`;
+    sel.innerHTML = `<option value="${escapeHtml(currentUser?.username || '')}">${escapeHtml(currentUser?.namaPegawai || 'Saya')}</option>`;
   }
 }
 
@@ -434,16 +464,39 @@ function exportFromInlinePreview(format) {
   const scope = scopeSel ? scopeSel.value : 'semua';
   const targetUser = (scope === 'individu') ? (empSel ? empSel.value : currentUser?.username) : null;
 
-  // Set values on export modal then trigger export
+  const curMonth = document.getElementById('globalMonthSelect')?.value || (new Date().getMonth() + 1);
+  const curYear = document.getElementById('globalYearSelect')?.value || new Date().getFullYear();
+  const mSel = document.getElementById('exportMonthSelect');
+  const ySel = document.getElementById('exportYearSelect');
+  if (mSel) mSel.value = curMonth;
+  if (ySel) ySel.value = curYear;
+
   const radioSemua = document.getElementById('radioScopeSemua');
   const radioIndividu = document.getElementById('radioScopeIndividu');
-  if (scope === 'semua' && radioSemua) radioSemua.checked = true;
-  if (scope === 'individu' && radioIndividu) radioIndividu.checked = true;
+  const empWrapper = document.getElementById('exportEmployeeSelectWrapper');
+  if (scope === 'semua' && radioSemua) {
+    radioSemua.checked = true;
+    if (empWrapper) empWrapper.classList.add('hidden');
+  }
+  if (scope === 'individu' && radioIndividu) {
+    radioIndividu.checked = true;
+    if (empWrapper) empWrapper.classList.remove('hidden');
+  }
 
-  onExportScopeChange();
   if (targetUser) {
+    if (typeof populateExportEmployeeSelect === 'function' && isManagerRole(currentUser)) {
+      populateExportEmployeeSelect(targetUser);
+    }
     const sel = document.getElementById('exportEmployeeSelect');
-    if (sel) sel.value = targetUser;
+    if (sel) {
+      if (!Array.from(sel.options).some(o => o.value === targetUser)) {
+        const opt = document.createElement('option');
+        opt.value = targetUser;
+        opt.textContent = targetUser;
+        sel.appendChild(opt);
+      }
+      sel.value = targetUser;
+    }
   }
 
   runExportLaporan(format);

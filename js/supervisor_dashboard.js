@@ -140,7 +140,11 @@ function renderSupervisorDashboardUI(data) {
       // 6. Satpam Bertugas Hari Ini List
       const todayDateBadge = document.getElementById('supTodayDateBadge');
       const now = new Date();
-      if (todayDateBadge) todayDateBadge.innerText = `Tgl ${now.getDate()}`;
+      const selMonth = Number(document.getElementById('globalMonthSelect')?.value || (now.getMonth() + 1));
+      const selYear = Number(document.getElementById('globalYearSelect')?.value || now.getFullYear());
+      const isCurPeriod = (now.getMonth() + 1 === selMonth && now.getFullYear() === selYear);
+      const badgeDay = isCurPeriod ? now.getDate() : new Date(selYear, selMonth, 0).getDate();
+      if (todayDateBadge) todayDateBadge.innerText = `Tgl ${badgeDay}`;
 
       const satpamContainer = document.getElementById('supTodaySatpamList');
       if (satpamContainer) {
@@ -223,10 +227,10 @@ function renderSupervisorPegawaiTable(list) {
             </td>
             <td class="py-3 px-4 text-center">
               <div class="flex items-center justify-center gap-1.5">
-                <button onclick="showEmployeeDetailModal('${escapeHtml(p.namaPegawai)}')" class="px-2.5 py-1 bg-brand-50 hover:bg-brand-100 text-brand-700 rounded-lg text-xs font-semibold transition flex items-center gap-1 border border-brand-200" title="Detail Pegawai">
+                <button data-emp="${escapeHtml(p.namaPegawai)}" onclick="showEmployeeDetailModal(this.dataset.emp)" class="px-2.5 py-1 bg-brand-50 hover:bg-brand-100 text-brand-700 rounded-lg text-xs font-semibold transition flex items-center gap-1 border border-brand-200" title="Detail Pegawai">
                   <i class="fa-solid fa-eye text-[11px]"></i> Detail
                 </button>
-                <button onclick="openExportModal('${escapeHtml(p.username || p.namaPegawai)}')" class="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-xs font-semibold transition flex items-center gap-1 border border-emerald-200" title="Export Laporan Pegawai Ini">
+                <button data-user="${escapeHtml(p.username || p.namaPegawai)}" onclick="openExportModal(this.dataset.user)" class="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-xs font-semibold transition flex items-center gap-1 border border-emerald-200" title="Export Laporan Pegawai Ini">
                   <i class="fa-solid fa-file-export text-[11px]"></i> Export
                 </button>
               </div>

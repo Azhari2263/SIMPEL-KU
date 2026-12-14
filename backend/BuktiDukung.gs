@@ -112,8 +112,10 @@ function getOrCreateChildFolder(parentFolder, folderName, shareAnyoneWithLink) {
       return folders.next();
     }
 
-    var lock = LockService.getScriptLock();
-    lock.tryLock(10000);
+    var lockCtx = acquireScriptLockSafe(10000);
+    if (!lockCtx.acquired) {
+      throw new Error("Server sedang sibuk mengakses folder '" + nameClean + "'. Silakan coba kembali.");
+    }
     try {
       var recheck = parentFolder.getFoldersByName(nameClean);
       if (recheck.hasNext()) {
@@ -127,7 +129,7 @@ function getOrCreateChildFolder(parentFolder, folderName, shareAnyoneWithLink) {
       }
       return created;
     } finally {
-      try { lock.releaseLock(); } catch (eLock) {}
+      releaseScriptLockSafe(lockCtx);
     }
   } catch (err) {
     try {
@@ -248,11 +250,15 @@ function getBuktiDukungMap(ss, bulan, tahun) {
     var row = values[r];
     var taskKey = String(row[0] || '').trim();
     var rYear = Number(row[2] || 0);
-    var rMonth = Number(row[3] || 0);
+    var rawRMonth = row[3];
+    var rMonth = Number(rawRMonth || 0);
+    if (!rMonth && typeof rawRMonth === 'string' && typeof MONTH_MAP_ID !== 'undefined') {
+      rMonth = MONTH_MAP_ID[rawRMonth.toUpperCase().trim()] || 0;
+    }
     var rDay = Number(row[5] || 0);
 
-    if (selYear && rYear && rYear !== selYear) continue;
-    if (selMonth && rMonth && rMonth !== selMonth) continue;
+    if (selYear && rYear !== selYear) continue;
+    if (selMonth && rMonth !== selMonth) continue;
 
     var record = {
       rowIndex: r + 1,
@@ -281,18 +287,27 @@ function getBuktiDukungMap(ss, bulan, tahun) {
       catatan: String(row[22] || '')
     };
 
+    function pickPreferredRecord(curRec, newRec) {
+      if (!curRec) return newRec;
+      if (!curRec.statusPengawas && newRec.statusPengawas) return newRec;
+      if (curRec.statusPengawas && !newRec.statusPengawas) return curRec;
+      if (!curRec.adaBuktiDukung && newRec.adaBuktiDukung) return newRec;
+      if (newRec.timestamp && curRec.timestamp && newRec.timestamp > curRec.timestamp) return newRec;
+      return (newRec.rowIndex > curRec.rowIndex && newRec.timestamp >= curRec.timestamp) ? newRec : curRec;
+    }
+
     if (taskKey) {
-      map[taskKey] = record;
+      map[taskKey] = pickPreferredRecord(map[taskKey], record);
     }
 
     // Fallback key: tanggal_namaPegawaiAlpha_ruanganAlpha_tugasAlpha
     if (record.namaPegawai) {
       var fKey1 = [rDay, getAlphaOnly(record.namaPegawai), getAlphaOnly(record.ruangan), getAlphaOnly(record.namaTugas)].join('_');
-      fallbackMap[fKey1] = record;
+      fallbackMap[fKey1] = pickPreferredRecord(fallbackMap[fKey1], record);
     }
     if (record.username) {
       var fKey2 = [rDay, getAlphaOnly(record.username), getAlphaOnly(record.ruangan), getAlphaOnly(record.namaTugas)].join('_');
-      fallbackMap[fKey2] = record;
+      fallbackMap[fKey2] = pickPreferredRecord(fallbackMap[fKey2], record);
     }
   }
 
@@ -331,9 +346,18 @@ function uploadBuktiDukungFoto(token, payload) {
     var targetBulan = payload.bulan ? Number(payload.bulan) : currentMonth;
     var targetTanggal = payload.tanggal ? Number(payload.tanggal) : (payload.dayNum ? Number(payload.dayNum) : currentDay);
 
-    var empName = cleanStr(payload.targetNamaPegawai || payload.namaPegawai || session.namaPegawai || session.username);
-    var username = cleanStr(payload.targetUsername || payload.username || session.username);
-    var unitKerja = resolveUnitKerja(payload.unit, empName, username, session);
+    if (isNaN(targetTahun) || targetTahun < 2020 || isNaN(targetBulan) || targetBulan < 1 || targetBulan > 12 || isNaN(targetTanggal) || targetTanggal < 1 || targetTanggal > 31) {
+      return { success: false, message: "Tanggal, bulan, atau tahun bukti dukung tidak valid." };
+    }
+
+    var isManager = isManagerSession(session);
+    var empName = isManager
+      ? cleanStr(payload.targetNamaPegawai || payload.namaPegawai || session.namaPegawai || session.username)
+      : cleanStr(session.namaPegawai || session.username);
+    var username = isManager
+      ? cleanStr(payload.targetUsername || payload.username || session.username)
+      : cleanStr(session.username);
+    var unitKerja = resolveUnitKerja(isManager ? payload.unit : session.unit, empName, username, session);
     var namaTugas = cleanStr(payload.namaTugas || payload.kegiatan || payload.item || 'Pelaksanaan Tugas');
     var ruangan = cleanStr(payload.ruangan || 'Area Umum');
 
@@ -343,12 +367,23 @@ function uploadBuktiDukungFoto(token, payload) {
     ];
     var namaBulanStr = monthNames[targetBulan] || ('Bulan_' + targetBulan);
 
-    // 1. Ekstrak dan Konversi Base64 ke Blob Foto
-    var base64Content = payload.imageBase64;
+    // 1. Ekstrak dan Konversi Base64 ke Blob Foto (validasi format & ukuran)
+    var base64Content = String(payload.imageBase64 || '').trim();
     if (base64Content.indexOf('base64,') >= 0) {
       base64Content = base64Content.split('base64,')[1];
     }
-    var imageBytes = Utilities.base64Decode(base64Content);
+    if (!base64Content || base64Content.length > 7000000) {
+      return { success: false, message: "Format atau ukuran foto bukti dukung tidak valid (maksimal 5 MB)." };
+    }
+    var imageBytes;
+    try {
+      imageBytes = Utilities.base64Decode(base64Content);
+    } catch (eB64) {
+      return { success: false, message: "Data foto base64 tidak valid: " + eB64.message };
+    }
+    if (!imageBytes || imageBytes.length === 0) {
+      return { success: false, message: "Data foto kosong atau rusak." };
+    }
 
     // Format Nama File: [NamaTugas]_[YYYY-MM-DD]_[HH-mm].jpg
     var cleanTaskSlug = namaTugas.replace(/[^a-zA-Z0-9]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').substring(0, 30);
@@ -407,8 +442,10 @@ function uploadBuktiDukungFoto(token, payload) {
     var lokasiStr = cleanStr(payload.lokasi || '-');
     var catatanStr = cleanStr(payload.catatan || '-');
 
-    var lock = LockService.getScriptLock();
-    lock.tryLock(15000);
+    var lockCtx = acquireScriptLockSafe(15000);
+    if (!lockCtx.acquired) {
+      return { success: false, message: "Server sedang sibuk memproses permintaan lain. Silakan coba kembali." };
+    }
     try {
       var values = sh.getDataRange().getValues();
       var existingRowIdx = -1;
@@ -483,10 +520,10 @@ function uploadBuktiDukungFoto(token, payload) {
 
       SpreadsheetApp.flush();
     } finally {
-      try { lock.releaseLock(); } catch (eLock) {}
+      releaseScriptLockSafe(lockCtx);
     }
 
-    var empSheetForCache = findEmployeeSheet(ss, payload.targetSheetName, empName, username);
+    var empSheetForCache = findEmployeeSheet(ss, isManager ? payload.targetSheetName : session.namaSheet, empName, username);
 
     // Invalidate script caches
     clearScriptCacheKeys([
@@ -546,12 +583,7 @@ function updateSupervisorChecklist(token, payload) {
     }
 
     // Validasi Hak Akses Pengawas
-    var isManager = (session.role === 'Admin' ||
-                     session.role === 'Supervisor' ||
-                     session.role === 'Tim Umum dan Humas' ||
-                     session.role === 'Koordinator Lapangan');
-
-    if (!isManager) {
+    if (!isManagerSession(session)) {
       return { success: false, message: "Akses ditolak. Hanya Pengawas atau Admin yang dapat memvalidasi checklist tugas." };
     }
 
@@ -568,6 +600,10 @@ function updateSupervisorChecklist(token, payload) {
     var targetTahun = payload.tahun ? Number(payload.tahun) : now.getFullYear();
     var targetBulan = payload.bulan ? Number(payload.bulan) : (now.getMonth() + 1);
     var targetTanggal = payload.tanggal ? Number(payload.tanggal) : (payload.dayNum ? Number(payload.dayNum) : now.getDate());
+
+    if (isNaN(targetTahun) || targetTahun < 2020 || isNaN(targetBulan) || targetBulan < 1 || targetBulan > 12 || isNaN(targetTanggal) || targetTanggal < 1 || targetTanggal > 31) {
+      return { success: false, message: "Tanggal, bulan, atau tahun validasi tidak valid." };
+    }
 
     var empName = cleanStr(payload.namaPegawai || payload.pegawai || '');
     var username = cleanStr(payload.username || '');
@@ -592,8 +628,10 @@ function updateSupervisorChecklist(token, payload) {
     var willCheckStaff = (newStatus && (payload.alsoCheckStaff === true || payload.statusPetugas === true));
     var empSheet = findEmployeeSheet(ss, payload.targetSheetName, empName, username);
 
-    var lock = LockService.getScriptLock();
-    lock.tryLock(15000);
+    var lockCtx = acquireScriptLockSafe(15000);
+    if (!lockCtx.acquired) {
+      return { success: false, message: "Server sedang sibuk memproses permintaan lain. Silakan coba kembali." };
+    }
     try {
       var values = sh.getDataRange().getValues();
       var existingRowIdx = -1;
@@ -680,12 +718,23 @@ function updateSupervisorChecklist(token, payload) {
         sh.appendRow(newRow);
       }
 
-      // Jika willCheckStaff, perbarui juga sheet personal pegawai jika ada
+      // Jika willCheckStaff, perbarui juga sheet personal pegawai jika ada (validasi baris/kolom)
       if (willCheckStaff && empSheet) {
         try {
           var rIdx = Number(payload.sheetRowIndex || 0);
           var cIdx = Number(payload.colIndex || 0);
-          if (rIdx >= 1 && cIdx >= 1) {
+          var parsedCheck = readSheetMonitoring(empSheet, targetBulan, targetTahun);
+          var validItem = parsedCheck && parsedCheck.items
+            ? parsedCheck.items.find(function(it) { return it.sheetRowIndex === rIdx; })
+            : null;
+          if (!validItem && namaTugas && parsedCheck && parsedCheck.items) {
+            validItem = parsedCheck.items.find(function(it) {
+              return it.kegiatan === namaTugas || getAlphaOnly(it.kegiatan) === getAlphaOnly(namaTugas);
+            });
+          }
+          if (validItem && validItem.colMapping && validItem.colMapping[targetTanggal]) {
+            empSheet.getRange(validItem.sheetRowIndex, validItem.colMapping[targetTanggal]).setValue(true);
+          } else if (rIdx >= 3 && cIdx >= 2 && rIdx <= empSheet.getLastRow() && cIdx <= empSheet.getLastColumn()) {
             empSheet.getRange(rIdx, cIdx).setValue(true);
           }
         } catch (eEmpSh) {}
@@ -693,14 +742,16 @@ function updateSupervisorChecklist(token, payload) {
 
       SpreadsheetApp.flush();
     } finally {
-      try { lock.releaseLock(); } catch (eLock) {}
+      releaseScriptLockSafe(lockCtx);
     }
 
     // Invalidate script caches
     clearScriptCacheKeys([
       "cache_spv_dash_" + targetBulan + "_" + targetTahun,
       "cache_rekap_terpadu_" + targetBulan + "_" + targetTahun,
-      empSheet ? ("cache_m_" + empSheet.getName() + "_" + targetBulan + "_" + targetTahun) : null
+      empSheet ? ("cache_m_" + empSheet.getName() + "_" + targetBulan + "_" + targetTahun) : null,
+      "cache_gen_prep_" + getAlphaOnly(username || empName) + "_" + targetBulan + "_" + targetTahun,
+      "cache_gen_prep_" + getAlphaOnly(empName) + "_" + targetBulan + "_" + targetTahun
     ]);
     resetMemoryCache();
 
@@ -744,17 +795,28 @@ function getBuktiDukungData(token, bulan, tahun, unit, namaPegawai) {
     var bMap = getBuktiDukungMap(ss, bulan, tahun);
     var list = Object.values(bMap.map);
 
-    if (unit && unit !== 'SEMUA') {
+    if (!isManagerSession(session)) {
+      var selfUserAlpha = getAlphaOnly(session.username || '');
+      var selfNamaAlpha = getAlphaOnly(session.namaPegawai || '');
       list = list.filter(function(item) {
-        return (item.unitKerja || '').toUpperCase() === unit.toUpperCase();
+        var iUserAlpha = getAlphaOnly(item.username || '');
+        var iNamaAlpha = getAlphaOnly(item.namaPegawai || '');
+        return (selfUserAlpha && (iUserAlpha === selfUserAlpha || iNamaAlpha === selfUserAlpha)) ||
+               (selfNamaAlpha && (iUserAlpha === selfNamaAlpha || iNamaAlpha === selfNamaAlpha));
       });
-    }
+    } else {
+      if (unit && unit !== 'SEMUA') {
+        list = list.filter(function(item) {
+          return (item.unitKerja || '').toUpperCase() === unit.toUpperCase();
+        });
+      }
 
-    if (namaPegawai && namaPegawai !== 'SEMUA') {
-      var nAlpha = getAlphaOnly(namaPegawai);
-      list = list.filter(function(item) {
-        return getAlphaOnly(item.namaPegawai) === nAlpha || getAlphaOnly(item.username) === nAlpha;
-      });
+      if (namaPegawai && namaPegawai !== 'SEMUA') {
+        var nAlpha = getAlphaOnly(namaPegawai);
+        list = list.filter(function(item) {
+          return getAlphaOnly(item.namaPegawai) === nAlpha || getAlphaOnly(item.username) === nAlpha;
+        });
+      }
     }
 
     list.sort(function(a, b) {
@@ -966,6 +1028,29 @@ function sanitizeFileName(str) {
 }
 
 /**
+ * Memformat nama ruangan menjadi Capitalize Each Word
+ * Contoh: "RUANG SEKRETARIS PIMPINAN" -> "Ruang Sekretaris Pimpinan"
+ */
+function formatRuanganCapitalizeEachWord(ruangan) {
+  if (ruangan === null || ruangan === undefined) return '';
+  var s = String(ruangan).trim();
+  if (!s) return '';
+  return s.toLowerCase().replace(/(^|[^a-zA-Z\u00C0-\u024F'])([a-zA-Z\u00C0-\u024F])/g, function(match, sep, ch) {
+    return sep + ch.toUpperCase();
+  });
+}
+
+/**
+ * Mengembalikan nama ruangan spesifik dalam format Capitalize Each Word,
+ * atau string kosong jika ruangan kosong / generik ('-', 'Area Umum', 'Umum')
+ */
+function getFormattedSpecificRuangan(ruangan) {
+  var raw = String(ruangan || '').trim();
+  if (!raw || raw === '-' || raw === 'Area Umum' || raw === 'Umum') return '';
+  return formatRuanganCapitalizeEachWord(raw);
+}
+
+/**
  * Mencocokkan foto bukti dukung dengan suatu kegiatan / tugas
  * Mendukung filter spesifik ruangan (jika tersedia) dan anti-duplikasi per tanggal pelaksanaan.
  */
@@ -1063,12 +1148,18 @@ function findPhotosForTask(allPhotos, taskKegiatan, ruangan) {
       if (!isCurrentValidated && isNewValidated) {
         photosByDate[groupKey] = p;
       } else if (isCurrentValidated === isNewValidated) {
-        var curWaktu = String(currentBest.waktu || '');
-        var newWaktu = String(p.waktu || '');
-        if (newWaktu && newWaktu > curWaktu) {
-          photosByDate[groupKey] = p;
-        } else if (!curWaktu && newWaktu) {
-          photosByDate[groupKey] = p;
+        var curTs = String(currentBest.timestamp || '');
+        var newTs = String(p.timestamp || '');
+        if (newTs && curTs && newTs !== curTs) {
+          if (newTs > curTs) photosByDate[groupKey] = p;
+        } else {
+          var curWaktu = String(currentBest.waktu || '');
+          var newWaktu = String(p.waktu || '');
+          if (newWaktu && newWaktu > curWaktu) {
+            photosByDate[groupKey] = p;
+          } else if (!curWaktu && newWaktu) {
+            photosByDate[groupKey] = p;
+          }
         }
       }
     }
@@ -1255,7 +1346,7 @@ function getFolderDocCache(folder) {
  * Membaca seluruh file PDF di folder Bukti Dukung PDF sekaligus ke dalam memori
  */
 function getFolderPdfCache(pdfFolder) {
-  var cache = { byName: {}, byId: {}, list: [] };
+  var cache = { byName: {}, byAlpha: {}, byId: {}, list: [] };
   if (!pdfFolder) return cache;
   try {
     var files = pdfFolder.getFiles();
@@ -1263,7 +1354,12 @@ function getFolderPdfCache(pdfFolder) {
       var f = files.next();
       var fName = f.getName();
       var fId = f.getId();
+      var fAlpha = getAlphaOnly(fName);
       cache.byName[fName] = f;
+      if (fAlpha) {
+        if (!cache.byAlpha[fAlpha]) cache.byAlpha[fAlpha] = [];
+        cache.byAlpha[fAlpha].push(f);
+      }
       if (fId) cache.byId[fId] = f;
       cache.list.push(f);
     }
@@ -1284,7 +1380,7 @@ function buildDocSignature(item, periodeStr, matchingPhotos) {
   var photoIds = (matchingPhotos || []).map(function(p) {
     return (p.fileId || '') + ':' + (p.tanggal || '');
   }).join(',');
-  return 'SIMPELKU_SIG_v2|' + ruang + '|' + tugas + '|' + kuantitas + '|' + periodeStr + '|' + photoIds;
+  return 'SIMPELKU_SIG_v3|' + ruang + '|' + tugas + '|' + kuantitas + '|' + periodeStr + '|' + photoIds;
 }
 
 /**
@@ -1294,8 +1390,8 @@ function buildDocSignature(item, periodeStr, matchingPhotos) {
 function findExistingDocFile(folder, taskKegiatan, empName, bulanNama, tahun, folderCache, ruangan) {
   if (isHitungSkorTask(taskKegiatan)) return null;
   try {
-    var hasRuang = Boolean(ruangan && String(ruangan).trim() && String(ruangan).trim() !== '-' && String(ruangan).trim() !== 'Area Umum' && String(ruangan).trim() !== 'Umum');
-    var ruangClean = hasRuang ? String(ruangan).trim() : '';
+    var ruangClean = getFormattedSpecificRuangan(ruangan);
+    var hasRuang = Boolean(ruangClean);
     var docTitlePrefix = hasRuang ? (sanitizeFileName(ruangClean) + " - ") : "";
     var expectedDocName = "Bukti Dukung - " + docTitlePrefix + sanitizeFileName(taskKegiatan) + " - " + cleanStr(empName) + " - " + bulanNama + " " + tahun;
     var expectedAlpha = getAlphaOnly(expectedDocName);
@@ -1359,6 +1455,7 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
 
   var body = doc.getBody();
   body.clear();
+  try { body.editAsText().setForegroundColor("#000000"); } catch (eBodyColor) {}
 
   // Konfigurasi Margin Halaman A4
   body.setMarginTop(54);
@@ -1372,6 +1469,7 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
   titlePara.setFontFamily("Arial");
   titlePara.setFontSize(13);
   titlePara.setBold(true);
+  try { titlePara.editAsText().setForegroundColor("#000000"); } catch (eColor) {}
   titlePara.setSpacingBefore(10);
   titlePara.setSpacingAfter(26);
 
@@ -1395,6 +1493,7 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
       cell.setPaddingBottom(3);
       cell.setPaddingLeft(0);
       cell.setPaddingRight(0);
+      try { cell.editAsText().setForegroundColor("#000000"); } catch (eColor) {}
       var pChild = cell.getChild(0);
       if (pChild && pChild.asParagraph) {
         pChild.asParagraph().setSpacingAfter(0);
@@ -1409,7 +1508,7 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
   spacer1.setSpacingAfter(12);
 
   // 3. TABEL PENUGASAN (URAIAN KEGIATAN & RINCIAN KEGIATAN)
-  var taskRuangan = (task && task.ruangan && task.ruangan !== '-' && task.ruangan !== 'Area Umum' && task.ruangan !== 'Umum') ? String(task.ruangan).trim() : '';
+  var taskRuangan = getFormattedSpecificRuangan(task && task.ruangan);
   var displayKegiatan = taskRuangan ? (taskRuangan + " - " + (task.kegiatan || '-')) : (task.kegiatan || '-');
   var narrativeText = taskRuangan
     ? ("Terlaksananya " + convertVerbsToNouns(task.kegiatan || '') + " pada " + taskRuangan + " sebanyak " + (task.selesai || 0) + " kali selama periode " + periodeStr + ".")
@@ -1434,6 +1533,7 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
     thCell.setPaddingBottom(8);
     thCell.setPaddingLeft(10);
     thCell.setPaddingRight(10);
+    try { thCell.editAsText().setForegroundColor("#000000"); } catch (eColor) {}
     var thP = thCell.getChild(0);
     if (thP && thP.asParagraph) {
       thP.asParagraph().setAlignment(DocumentApp.HorizontalAlignment.CENTER);
@@ -1452,6 +1552,7 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
     tbCell.setPaddingBottom(8);
     tbCell.setPaddingLeft(10);
     tbCell.setPaddingRight(10);
+    try { tbCell.editAsText().setForegroundColor("#000000"); } catch (eColor) {}
     var tbP = tbCell.getChild(0);
     if (tbP && tbP.asParagraph) {
       tbP.asParagraph().setAlignment(DocumentApp.HorizontalAlignment.LEFT);
@@ -1469,6 +1570,7 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
   lampiranTitle.setFontFamily("Arial");
   lampiranTitle.setFontSize(13);
   lampiranTitle.setBold(true);
+  try { lampiranTitle.editAsText().setForegroundColor("#000000"); } catch (eColor) {}
   lampiranTitle.setSpacingBefore(10);
   lampiranTitle.setSpacingAfter(24);
 
@@ -1510,8 +1612,10 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
           finalH = maxH;
           finalW = Math.round(finalW * ratioH);
         }
-        docImg.setWidth(finalW);
-        docImg.setHeight(finalH);
+        if (finalW > 0 && finalH > 0) {
+          docImg.setWidth(finalW);
+          docImg.setHeight(finalH);
+        }
 
         var capPara = body.appendParagraph("Bukti Dokumentasi #" + (i + 1));
         capPara.setAlignment(DocumentApp.HorizontalAlignment.CENTER);
@@ -1519,6 +1623,7 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
         capPara.setFontSize(10);
         capPara.setBold(true);
         capPara.setItalic(true);
+        try { capPara.editAsText().setForegroundColor("#000000"); } catch (eColor) {}
         capPara.setSpacingBefore(4);
         capPara.setSpacingAfter(18);
 
@@ -1532,19 +1637,30 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
         errPara.setAlignment(DocumentApp.HorizontalAlignment.CENTER);
         errPara.setFontSize(9);
         errPara.setItalic(true);
-        try { errPara.editAsText().setForegroundColor("#dc2626"); } catch (eColor) {}
+        try { errPara.editAsText().setForegroundColor("#000000"); } catch (eColor) {}
         errPara.setSpacingAfter(12);
       }
     }
 
-    // Jika ada sisa foto di atas 10, lampirkan di bawahnya dalam bentuk tabel tautan berkas foto secara rapi dengan tanggal pelaksanaan
+    // Jika ada sisa foto di atas 10, lampirkan pada halaman baru dalam bentuk tabel tautan berkas foto secara rapi dengan tanggal pelaksanaan
     if (remainingPhotos.length > 0) {
+      var remPageBreak = body.appendPageBreak();
+      try {
+        var pbParent = remPageBreak.getParent();
+        if (pbParent && pbParent.asParagraph) {
+          pbParent.asParagraph().setSpacingBefore(0);
+          pbParent.asParagraph().setSpacingAfter(0);
+          pbParent.asParagraph().setFontSize(1);
+        }
+      } catch (ePb) {}
+
       var notePara = body.appendParagraph("Daftar Tautan Bukti Foto Dokumentasi Tambahan:");
       notePara.setAlignment(DocumentApp.HorizontalAlignment.LEFT);
       notePara.setFontFamily("Arial");
       notePara.setFontSize(10.5);
       notePara.setBold(true);
-      notePara.setSpacingBefore(20);
+      try { notePara.editAsText().setForegroundColor("#000000"); } catch (eColor) {}
+      notePara.setSpacingBefore(10);
       notePara.setSpacingAfter(4);
 
       var subNote = body.appendParagraph("(Menampilkan 10 foto dokumentasi utama di atas. Foto ke-11 s.d. " + photos.length + " dapat diakses langsung melalui tautan berkas Google Drive berikut):");
@@ -1552,7 +1668,7 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
       subNote.setFontFamily("Arial");
       subNote.setFontSize(9);
       subNote.setItalic(true);
-      try { subNote.editAsText().setForegroundColor("#64748b"); } catch (eColor) {}
+      try { subNote.editAsText().setForegroundColor("#000000"); } catch (eColor) {}
       subNote.setSpacingBefore(0);
       subNote.setSpacingAfter(8);
 
@@ -1589,6 +1705,7 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
           hp.asParagraph().setFontSize(9.5);
           hp.asParagraph().setBold(true);
           hp.asParagraph().setAlignment(hc === 0 ? DocumentApp.HorizontalAlignment.CENTER : DocumentApp.HorizontalAlignment.LEFT);
+          try { hp.asParagraph().editAsText().setForegroundColor("#000000"); } catch (eColor) {}
         }
       }
 
@@ -1613,10 +1730,13 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
             if (c === 0) {
               cp.asParagraph().setAlignment(DocumentApp.HorizontalAlignment.CENTER);
               cp.asParagraph().setBold(true);
+              try { cp.asParagraph().editAsText().setForegroundColor("#000000"); } catch (eColor) {}
             } else if (c === 2 && remUrl) {
               cp.asParagraph().editAsText().setLinkUrl(remUrl);
               try { cp.asParagraph().editAsText().setForegroundColor("#2563eb"); } catch (eF) {}
               cp.asParagraph().editAsText().setUnderline(true);
+            } else {
+              try { cp.asParagraph().editAsText().setForegroundColor("#000000"); } catch (eColor) {}
             }
           }
         }
@@ -1633,7 +1753,7 @@ function buildGoogleDocContent(doc, task, empName, periodeStr, photos) {
  * PERSISTENSI ARSIP DOKUMEN TER-GENERATE & DETEKSI PERUBAHAN DATA
  * ========================================================================
  */
-var KIPAPP_FORMAT_VERSION = "CAPAIAN_KEGIATAN_v1";
+var KIPAPP_FORMAT_VERSION = "CAPAIAN_KEGIATAN_v2";
 
 /**
  * Inisialisasi Sheet DokumenGenerated jika belum ada di Spreadsheet
@@ -1705,7 +1825,7 @@ function computeEligibleDocsSignature(empName, periodeStr, eligibleItems) {
   var itemSigs = (eligibleItems || []).map(function(it) {
     return buildDocSignature(it, periodeStr, it.matchingPhotos || []);
   });
-  return 'SIMPELKU_PREP_v2|' + getAlphaOnly(empName || '') + '|' + periodeStr + '|' + itemSigs.length + '||' + itemSigs.join(';;');
+  return 'SIMPELKU_PREP_v3|' + getAlphaOnly(empName || '') + '|' + periodeStr + '|' + itemSigs.length + '||' + itemSigs.join(';;');
 }
 
 function computeKipappSignature(docsSignature) {
@@ -1838,8 +1958,10 @@ function upsertSavedGeneratedRecord(ss, rec) {
   var recKey = getGeneratedRecordKey(rec.username || rec.namaPegawai, selMonth, selYear);
   var nowIso = new Date().toISOString();
 
-  var lock = LockService.getScriptLock();
-  lock.tryLock(15000);
+  var lockCtx = acquireScriptLockSafe(15000);
+  if (!lockCtx.acquired) {
+    throw new Error("Server sedang sibuk menyimpan arsip dokumen. Silakan coba beberapa saat lagi.");
+  }
   try {
     var values = sh.getDataRange().getValues();
     var rIdx = findRecordRowInValues(values, selMonth, selYear, rec.username, rec.namaPegawai);
@@ -1902,7 +2024,7 @@ function upsertSavedGeneratedRecord(ss, rec) {
       updatedBy: String(rowArr[21] || '')
     };
   } finally {
-    try { lock.releaseLock(); } catch (eLock) {}
+    releaseScriptLockSafe(lockCtx);
   }
 }
 
@@ -1992,9 +2114,12 @@ function discoverLegacyGeneratedOnDrive(ss, report, eligibleItems, selMonth, sel
         continue;
       }
 
+      var expectedRuangClean = getFormattedSpecificRuangan(itm.ruangan);
+      var expectedDocPrefix = expectedRuangClean ? (sanitizeFileName(expectedRuangClean) + " - ") : "";
+      var expectedDocName = "Bukti Dukung - " + expectedDocPrefix + sanitizeFileName(itm.kegiatan) + " - " + cleanStr(empName) + " - " + namaBulanStr + " " + selYear;
       var curDesc = '';
       try { curDesc = dFile.getDescription() || ''; } catch (eDesc) {}
-      if (curDesc !== expectedSig) {
+      if (curDesc !== expectedSig || dFile.getName() !== expectedDocName) {
         allDocsMatch = false;
       }
 
@@ -2002,7 +2127,7 @@ function discoverLegacyGeneratedOnDrive(ss, report, eligibleItems, selMonth, sel
       var kVal = itm.selesai !== undefined ? itm.selesai : (itm.target || 0);
       docItems.push({
         no: i + 1,
-        ruangan: itm.ruangan || '',
+        ruangan: formatRuanganCapitalizeEachWord(itm.ruangan || ''),
         kegiatan: itm.kegiatan,
         kuantitas: kVal,
         target: itm.target || 0,
@@ -2310,7 +2435,8 @@ function getSavedGeneratedDocuments(token, targetUsername, bulan, tahun) {
     var selMonth = bulan ? Number(bulan) : (now.getMonth() + 1);
     var selYear = tahun ? Number(tahun) : now.getFullYear();
 
-    var repData = getExportLaporanData(token, 'individu', selMonth, selYear, targetUsername, false);
+    var effectiveTarget = isManagerSession(session) ? targetUsername : session.username;
+    var repData = getExportLaporanData(token, 'individu', selMonth, selYear, effectiveTarget, false);
     if (!repData || !repData.success || !repData.data) {
       return { success: false, message: (repData && repData.message) ? repData.message : "Gagal memeriksa data pegawai." };
     }
@@ -2331,16 +2457,23 @@ function ensureTaskGoogleDoc(buktiDukungFolder, folderDocCache, item, empName, n
   var matchingPhotos = item.matchingPhotos || [];
   var expectedSig = buildDocSignature(item, periodeStr, matchingPhotos);
 
+  var ruangFormatted = getFormattedSpecificRuangan(itemRuangan);
+  var docTitlePrefix = ruangFormatted ? (sanitizeFileName(ruangFormatted) + " - ") : "";
+  var docName = "Bukti Dukung - " + docTitlePrefix + sanitizeFileName(namaTugas) + " - " + cleanStr(empName) + " - " + namaBulanStr + " " + selYear;
+
   // Fast path: jika catatan tersimpan sudah cocok signature-nya & file masih ada di folder Drive
   if (savedDocByKey && folderDocCache && folderDocCache.byId) {
     var tKey = getTaskItemKey(itemRuangan, namaTugas);
     var savedDoc = savedDocByKey[tKey];
     if (savedDoc && savedDoc.docId && savedDoc.docSignature === expectedSig && folderDocCache.byId[savedDoc.docId]) {
-      return {
-        docFile: folderDocCache.byId[savedDoc.docId],
-        actionStatus: 'unchanged',
-        expectedSig: expectedSig
-      };
+      var cachedDocFile = folderDocCache.byId[savedDoc.docId];
+      if (cachedDocFile.getName() === docName) {
+        return {
+          docFile: cachedDocFile,
+          actionStatus: 'unchanged',
+          expectedSig: expectedSig
+        };
+      }
     }
   }
 
@@ -2348,7 +2481,7 @@ function ensureTaskGoogleDoc(buktiDukungFolder, folderDocCache, item, empName, n
   if (existingDocFile) {
     var currentSig = '';
     try { currentSig = existingDocFile.getDescription() || ''; } catch (eDesc) {}
-    if (currentSig === expectedSig) {
+    if (currentSig === expectedSig && existingDocFile.getName() === docName) {
       return {
         docFile: existingDocFile,
         actionStatus: 'unchanged',
@@ -2358,6 +2491,29 @@ function ensureTaskGoogleDoc(buktiDukungFolder, folderDocCache, item, empName, n
     var docObj = DocumentApp.openById(existingDocFile.getId());
     buildGoogleDocContent(docObj, item, empName, periodeStr, matchingPhotos);
     docObj.saveAndClose();
+
+    var oldDocName = existingDocFile.getName();
+    if (oldDocName !== docName) {
+      try {
+        existingDocFile.setName(docName);
+        if (folderDocCache) {
+          if (folderDocCache.byExactName) {
+            delete folderDocCache.byExactName[oldDocName];
+            folderDocCache.byExactName[docName] = existingDocFile;
+          }
+          if (folderDocCache.list) {
+            for (var fl = 0; fl < folderDocCache.list.length; fl++) {
+              if (folderDocCache.list[fl].id === existingDocFile.getId()) {
+                folderDocCache.list[fl].name = docName;
+                folderDocCache.list[fl].nameAlpha = getAlphaOnly(docName);
+                break;
+              }
+            }
+          }
+        }
+      } catch (eRename) {}
+    }
+
     try { existingDocFile.setDescription(expectedSig); } catch (eSetDesc) {}
     return {
       docFile: existingDocFile,
@@ -2366,9 +2522,6 @@ function ensureTaskGoogleDoc(buktiDukungFolder, folderDocCache, item, empName, n
     };
   }
 
-  var hasRuang = Boolean(itemRuangan && String(itemRuangan).trim() && String(itemRuangan).trim() !== '-' && String(itemRuangan).trim() !== 'Area Umum' && String(itemRuangan).trim() !== 'Umum');
-  var docTitlePrefix = hasRuang ? (sanitizeFileName(itemRuangan) + " - ") : "";
-  var docName = "Bukti Dukung - " + docTitlePrefix + sanitizeFileName(namaTugas) + " - " + cleanStr(empName) + " - " + namaBulanStr + " " + selYear;
   var newDocObj = DocumentApp.create(docName);
   buildGoogleDocContent(newDocObj, item, empName, periodeStr, matchingPhotos);
   newDocObj.saveAndClose();
@@ -2404,7 +2557,8 @@ function ensureTaskGoogleDoc(buktiDukungFolder, folderDocCache, item, empName, n
  * ========================================================================
  */
 function getOrBuildGeneratePrepData(token, targetUsername, selMonth, selYear, session, isBatchContinuation, needPdfFolder) {
-  var userKey = getAlphaOnly(targetUsername || session.username || session.namaPegawai);
+  var effectiveTarget = isManagerSession(session) ? (targetUsername || session.username) : session.username;
+  var userKey = getAlphaOnly(effectiveTarget || session.username || session.namaPegawai);
   var prepCacheKey = "cache_gen_prep_" + userKey + "_" + selMonth + "_" + selYear;
 
   if (isBatchContinuation) {
@@ -2438,7 +2592,7 @@ function getOrBuildGeneratePrepData(token, targetUsername, selMonth, selYear, se
     }
   }
 
-  var repData = getExportLaporanData(token, 'individu', selMonth, selYear, targetUsername, false);
+  var repData = getExportLaporanData(token, 'individu', selMonth, selYear, effectiveTarget, false);
   if (!repData || !repData.success || !repData.data) {
     return {
       success: false,
@@ -2448,8 +2602,8 @@ function getOrBuildGeneratePrepData(token, targetUsername, selMonth, selYear, se
 
   var report = repData.data;
   var empName = (report.pegawai && report.pegawai.namaPegawai) || session.namaPegawai || session.username;
-  var resolvedUsername = (report.pegawai && report.pegawai.username) || targetUsername || session.username;
-  var unitKerja = (report.pegawai && report.pegawai.unit) || resolveUnitKerja(null, empName, targetUsername, session);
+  var resolvedUsername = (report.pegawai && report.pegawai.username) || effectiveTarget || session.username;
+  var unitKerja = (report.pegawai && report.pegawai.unit) || resolveUnitKerja(null, empName, effectiveTarget, session);
   var namaBulanStr = (report.periode && report.periode.namaBulan) || ('Bulan_' + selMonth);
   var daysInMonth = (report.periode && report.periode.daysInMonth) || new Date(selYear, selMonth, 0).getDate();
   var periodeStr = "1–" + daysInMonth + " " + namaBulanStr + " " + selYear;
@@ -2602,7 +2756,8 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
     var sIdx = isBatchMode ? Math.max(0, Number(startIndex) || 0) : 0;
     var shouldForce = Boolean(forceRegen === true || forceRegen === 'true');
 
-    var prepRes = getOrBuildGeneratePrepData(token, targetUsername, selMonth, selYear, session, (isBatchMode && sIdx > 0), false);
+    var effectiveTarget = isManagerSession(session) ? targetUsername : session.username;
+    var prepRes = getOrBuildGeneratePrepData(token, effectiveTarget, selMonth, selYear, session, (isBatchMode && sIdx > 0), false);
     if (!prepRes || !prepRes.success) {
       return {
         success: false,
@@ -2622,8 +2777,10 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
     var currentKipappSig = computeKipappSignature(currentDocsSig);
     var savedRec = getSavedGeneratedRecord(ss, selMonth, selYear, prep.username, empName);
 
-    var lock = LockService.getScriptLock();
-    lock.tryLock(25000);
+    var lockCtx = acquireScriptLockSafe(25000);
+    if (!lockCtx.acquired) {
+      return { success: false, message: "Proses generate dokumen lain sedang berjalan. Silakan coba kembali sebentar lagi." };
+    }
     try {
       // Inisialisasi cache folder Google Docs sekali saja untuk efisiensi tinggi
       var folderDocCache = getFolderDocCache(buktiDukungFolder);
@@ -2732,7 +2889,7 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
 
           processedItems.push({
             no: globalIdx + 1,
-            ruangan: itemRuangan,
+            ruangan: formatRuanganCapitalizeEachWord(itemRuangan),
             kegiatan: namaTugas,
             kuantitas: item.selesai !== undefined ? item.selesai : (item.target || 0),
             target: item.target || 0,
@@ -2769,7 +2926,7 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
           var expSigAll = buildDocSignature(itAll, periodeStr, itAll.matchingPhotos || []);
           completeDocItems.push({
             no: a + 1,
-            ruangan: itAll.ruangan || '',
+            ruangan: formatRuanganCapitalizeEachWord(itAll.ruangan || ''),
             kegiatan: itAll.kegiatan || 'Pelaksanaan Tugas',
             kuantitas: itAll.selesai !== undefined ? itAll.selesai : (itAll.target || 0),
             target: itAll.target || 0,
@@ -2828,7 +2985,7 @@ function generateDokumenPerKegiatan(token, targetUsername, bulan, tahun, startIn
         }
       };
     } finally {
-      try { lock.releaseLock(); } catch (eLock) {}
+      releaseScriptLockSafe(lockCtx);
     }
 
   } catch (err) {
@@ -2871,9 +3028,7 @@ function getDriveFileDirectUrl(fileObj) {
  */
 function buildKipappItemPayload(item, indexNo, periodeStr, tanggalMulaiStr, tanggalSelesaiStr, docUrl, pdfUrl) {
   var namaTugas = (item && item.kegiatan) ? String(item.kegiatan) : 'Pelaksanaan Tugas';
-  var rawRuangan = (item && item.ruangan) ? String(item.ruangan).trim() : '';
-  var hasRuang = Boolean(rawRuangan && rawRuangan !== '-' && rawRuangan !== 'Area Umum' && rawRuangan !== 'Umum');
-  var ruangClean = hasRuang ? rawRuangan : '';
+  var ruangClean = getFormattedSpecificRuangan(item && item.ruangan);
   var kegiatanText = ruangClean ? (ruangClean + " - " + namaTugas) : namaTugas;
   var kuantitas = (item && item.selesai !== undefined) ? item.selesai : ((item && item.target) || 0);
   var capaianText = ruangClean
@@ -2929,7 +3084,8 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
     var sIdx = isBatchMode ? Math.max(0, Number(startIndex) || 0) : 0;
     var shouldForce = Boolean(forceRegen === true || forceRegen === 'true');
 
-    var prepRes = getOrBuildGeneratePrepData(token, targetUsername, selMonth, selYear, session, (isBatchMode && sIdx > 0), true);
+    var effectiveTarget = isManagerSession(session) ? targetUsername : session.username;
+    var prepRes = getOrBuildGeneratePrepData(token, effectiveTarget, selMonth, selYear, session, (isBatchMode && sIdx > 0), true);
     if (!prepRes || !prepRes.success) {
       return {
         success: false,
@@ -2954,8 +3110,10 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
     var currentKipappSig = computeKipappSignature(currentDocsSig);
     var savedRec = getSavedGeneratedRecord(ss, selMonth, selYear, prep.username, empName);
 
-    var lock = LockService.getScriptLock();
-    lock.tryLock(25000);
+    var lockCtx = acquireScriptLockSafe(25000);
+    if (!lockCtx.acquired) {
+      return { success: false, message: "Proses pembuatan Kipapp & PDF lain sedang berjalan. Silakan coba kembali sebentar lagi." };
+    }
     try {
       // Inisialisasi cache folder Google Docs & PDF sekali saja untuk efisiensi tinggi
       var folderDocCache = getFolderDocCache(buktiDukungFolder);
@@ -3079,6 +3237,7 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
         if (!matchingPhotos || matchingPhotos.length === 0) continue;
 
         var docFile = null;
+        var docActionStatus = 'unchanged';
         try {
           var docRes = ensureTaskGoogleDoc(
             buktiDukungFolder,
@@ -3091,6 +3250,7 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
             shouldForce ? null : savedDocByKey
           );
           docFile = docRes.docFile;
+          docActionStatus = docRes.actionStatus || 'unchanged';
         } catch (eCreateDoc) {
           pdfErrors.push("Gagal menyiapkan Google Doc untuk " + namaTugas + ": " + eCreateDoc.message);
           continue;
@@ -3098,22 +3258,20 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
 
         var cleanDocUrl = getDriveFileDirectUrl(docFile);
         var pdfName = sanitizeFileName(docFile.getName()) + ".pdf";
+        var pdfAlpha = getAlphaOnly(pdfName);
         var pdfUrl = '';
 
         // Ekspor Google Docs ke PDF dengan Smart Caching (hanya ekspor jika belum ada atau doc lebih baru)
         var existingPdf = pdfCache.byName ? pdfCache.byName[pdfName] : null;
         var needsExport = true;
 
-        if (existingPdf) {
+        if (existingPdf && docActionStatus === 'unchanged' && !shouldForce) {
           try {
             var pdfUpdated = existingPdf.getLastUpdated().getTime();
             var docUpdated = docFile.getLastUpdated().getTime();
             if (pdfUpdated >= docUpdated) {
               pdfUrl = getDriveFileDirectUrl(existingPdf);
               needsExport = false;
-            } else {
-              try { existingPdf.setTrashed(true); } catch (eTrash) {}
-              if (pdfCache.byName) delete pdfCache.byName[pdfName];
             }
           } catch (eCheck) {
             needsExport = true;
@@ -3125,10 +3283,31 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
             var pdfBlob = docFile.getAs('application/pdf');
             pdfBlob.setName(pdfName);
 
+            if (existingPdf) {
+              try { existingPdf.setTrashed(true); } catch (eTrash) {}
+              if (pdfCache.byName) delete pdfCache.byName[pdfName];
+            }
+            if (pdfCache.byAlpha && pdfAlpha && pdfCache.byAlpha[pdfAlpha]) {
+              var oldAlphaPdfs = pdfCache.byAlpha[pdfAlpha];
+              for (var oa = 0; oa < oldAlphaPdfs.length; oa++) {
+                var oldPf = oldAlphaPdfs[oa];
+                if (!oldPf || (existingPdf && oldPf.getId() === existingPdf.getId())) continue;
+                try {
+                  var oldPfName = oldPf.getName();
+                  oldPf.setTrashed(true);
+                  if (pdfCache.byName && oldPfName) delete pdfCache.byName[oldPfName];
+                } catch (eTrashOld) {}
+              }
+              pdfCache.byAlpha[pdfAlpha] = [];
+            }
+
             var exportedPdfFile = pdfFolder.createFile(pdfBlob);
             pdfUrl = getDriveFileDirectUrl(exportedPdfFile);
             if (pdfCache.byName) {
               pdfCache.byName[pdfName] = exportedPdfFile;
+            }
+            if (pdfCache.byAlpha && pdfAlpha) {
+              pdfCache.byAlpha[pdfAlpha] = [exportedPdfFile];
             }
           } catch (ePdf) {
             pdfErrors.push("Ekspor PDF untuk '" + namaTugas + "' gagal: " + ePdf.message);
@@ -3155,7 +3334,7 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
           var itm = items[k];
           var tTask = itm.kegiatan || 'Pelaksanaan Tugas';
           if (isHitungSkorTask(tTask)) continue;
-          var itmRuang = (itm.ruangan && itm.ruangan !== '-' && itm.ruangan !== 'Area Umum' && itm.ruangan !== 'Umum') ? String(itm.ruangan).trim() : '';
+          var itmRuang = getFormattedSpecificRuangan(itm.ruangan);
           var tUraian = itmRuang ? (itmRuang + " - " + tTask) : tTask;
 
           var dFile = findExistingDocFile(buktiDukungFolder, tTask, empName, namaBulanStr, selYear, folderDocCache, itm.ruangan);
@@ -3165,7 +3344,7 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
           if (dFile) {
             completeDocItems.push({
               no: completeDocItems.length + 1,
-              ruangan: itm.ruangan || '',
+              ruangan: formatRuanganCapitalizeEachWord(itm.ruangan || ''),
               kegiatan: tTask,
               kuantitas: itm.selesai !== undefined ? itm.selesai : (itm.target || 0),
               target: itm.target || 0,
@@ -3230,12 +3409,8 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
           kipappSs.setSpreadsheetTimeZone(Session.getScriptTimeZone() || 'Asia/Jakarta');
         } catch (eLoc) {}
 
-        var kipappSheet = kipappSs.getSheets()[0];
+        var kipappSheet = kipappSs.getSheetByName("Capaian Kegiatan") || kipappSs.getSheets()[0];
         if (kipappSheet.getName() !== "Capaian Kegiatan") {
-          var dupSheet = kipappSs.getSheetByName("Capaian Kegiatan");
-          if (dupSheet && dupSheet.getSheetId() !== kipappSheet.getSheetId()) {
-            kipappSs.deleteSheet(dupSheet);
-          }
           kipappSheet.setName("Capaian Kegiatan");
         }
         kipappSheet.clear();
@@ -3359,7 +3534,7 @@ function generateKipappDanPdf(token, targetUsername, bulan, tahun, startIndex, b
         }
       };
     } finally {
-      try { lock.releaseLock(); } catch (eLock) {}
+      releaseScriptLockSafe(lockCtx);
     }
 
   } catch (err) {
