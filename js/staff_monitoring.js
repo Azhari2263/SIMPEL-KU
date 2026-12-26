@@ -99,19 +99,22 @@ function renderPeriodSubNav() {
         const currentWeekDays = weekGroups[harianWeekGroupIndex] || activeDays;
 
         let dayPillsHtml = '';
+        const holMap = (cachedMonitoringData && cachedMonitoringData.holidays) ? cachedMonitoringData.holidays : {};
         currentWeekDays.forEach(d => {
           const dateObj = new Date(currentTahun, currentBulan - 1, d);
           const dow = dateObj.getDay();
-          const isHoliday = (dow === 0 || dow === 6);
+          const holInfo = holMap[d] || null;
+          const isHoliday = (dow === 0 || dow === 6 || Boolean(holInfo));
           const hariStr = HARI_SHORT[dow] || '';
           const isSelected = (d === selectedMonitoringDay);
+          const holTitle = holInfo ? `${holInfo.jenis === 'CUTI_BERSAMA' ? 'Cuti Bersama' : 'Libur Nasional'}: ${holInfo.keterangan}` : '';
 
           dayPillsHtml += `
-            <button onclick="setMonitoringDay(${d})"
+            <button onclick="setMonitoringDay(${d})" title="${escapeHtml(holTitle)}"
               class="flex-shrink-0 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all flex flex-col items-center min-w-[48px] ${
                 isSelected
                   ? (isHoliday ? 'bg-rose-600 border-rose-600 text-white shadow-md' : 'bg-brand-600 border-brand-600 text-white shadow-md scale-[1.03]')
-                  : (isHoliday ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100')
+                  : (holInfo && holInfo.jenis === 'CUTI_BERSAMA' ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100' : (isHoliday ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'))
               }">
               <span class="text-[10px] opacity-80 uppercase tracking-wider">${hariStr}</span>
               <span class="text-sm font-black leading-tight">${d}</span>
@@ -379,7 +382,9 @@ function renderMonitoringView() {
       const dateObj = new Date(currentTahun, currentBulan - 1, dayNum);
 
       const dow = dateObj.getDay(); // 0=Minggu, 6=Sabtu
-      const isHoliday = (dow === 0 || dow === 6); // Sabtu & Minggu = Libur
+      const holInfo = (cachedMonitoringData && cachedMonitoringData.holidays) ? cachedMonitoringData.holidays[dayNum] : null;
+      const isWeekend = (dow === 0 || dow === 6);
+      const isHoliday = (isWeekend || Boolean(holInfo));
       const monthSelEl = document.getElementById('globalMonthSelect');
       const bulanText = (monthSelEl && monthSelEl.options[currentBulan - 1]) ? monthSelEl.options[currentBulan - 1].text : String(currentBulan);
       const hariName  = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'][dow] || '';
@@ -394,16 +399,22 @@ function renderMonitoringView() {
       const isPastDate = (new Date(currentTahun, currentBulan - 1, dayNum) < new Date(todayYear, todayMonth - 1, todayNum));
 
       if (isHoliday) {
+        const badgeLabel = holInfo
+          ? (holInfo.jenis === 'CUTI_BERSAMA' ? 'CUTI BERSAMA (Bebas Tugas)' : 'LIBUR NASIONAL (Bebas Tugas)')
+          : 'HARI LIBUR (Bebas Tugas)';
+        const detailText = holInfo
+          ? `<strong>${escapeHtml(holInfo.keterangan)}</strong> (${hariName}). Seluruh kegiatan checklist monitoring tidak wajib diisi pada hari ini.`
+          : `Hari <strong>${hariName}</strong> adalah hari libur kerja. Seluruh kegiatan checklist monitoring tidak wajib diisi pada hari ini.`;
         container.innerHTML = `
-          <div class="bg-gradient-to-br from-rose-50 to-orange-50 rounded-2xl border border-rose-200/80 p-8 text-center space-y-3">
-            <div class="w-16 h-16 bg-rose-100 text-rose-600 rounded-2xl flex items-center justify-center mx-auto text-2xl shadow-sm">
+          <div class="bg-gradient-to-br ${holInfo && holInfo.jenis === 'CUTI_BERSAMA' ? 'from-amber-50 to-orange-50 border-amber-200/80' : 'from-rose-50 to-orange-50 border-rose-200/80'} rounded-2xl border p-8 text-center space-y-3">
+            <div class="w-16 h-16 ${holInfo && holInfo.jenis === 'CUTI_BERSAMA' ? 'bg-amber-100 text-amber-600' : 'bg-rose-100 text-rose-600'} rounded-2xl flex items-center justify-center mx-auto text-2xl shadow-sm">
               <i class="fa-solid fa-umbrella-beach"></i>
             </div>
             <div>
-              <span class="px-3 py-1 bg-rose-600 text-white font-bold rounded-full text-[11px] uppercase tracking-wider">HARI LIBUR (Bebas Tugas)</span>
+              <span class="px-3 py-1 ${holInfo && holInfo.jenis === 'CUTI_BERSAMA' ? 'bg-amber-600' : 'bg-rose-600'} text-white font-bold rounded-full text-[11px] uppercase tracking-wider">${badgeLabel}</span>
               <h3 class="text-lg font-black text-slate-900 mt-2">${escapeHtml(fullDateStr)}</h3>
               <p class="text-xs text-slate-600 max-w-md mx-auto mt-1 leading-relaxed">
-                Hari <strong>${hariName}</strong> adalah hari libur kerja. Seluruh kegiatan checklist monitoring tidak wajib diisi pada hari ini.
+                ${detailText}
               </p>
             </div>
           </div>
@@ -720,15 +731,18 @@ function renderMonitoringView() {
         pagedDays.forEach(d => {
           const dateObj = new Date(currentTahun, currentBulan - 1, d);
           const dow = dateObj.getDay();
-          const isHoliday = (dow === 0 || dow === 6);
+          const holInfo = (cachedMonitoringData && cachedMonitoringData.holidays) ? cachedMonitoringData.holidays[d] : null;
+          const isHoliday = (dow === 0 || dow === 6 || Boolean(holInfo));
           const isToday = (d === todayNum && currentBulan === todayMonth && currentTahun === todayYear);
           const isPastDate = (dateObj < new Date(todayYear, todayMonth - 1, todayNum));
 
           const st = item.dailyStatus ? item.dailyStatus[d] : '-';
           const colIndex = (item.colMapping && item.colMapping[d]) ? item.colMapping[d] : (d + 1);
 
-          if (isHoliday) {
-            html += `<td class="p-1 text-center bg-rose-50/50 text-[10px] font-bold text-rose-400">Libur</td>`;
+          if (isHoliday && st !== '1') {
+            const label = holInfo ? (holInfo.jenis === 'CUTI_BERSAMA' ? 'Cuti' : 'Libur') : 'Libur';
+            const cls = holInfo && holInfo.jenis === 'CUTI_BERSAMA' ? 'bg-amber-50/70 text-amber-600' : 'bg-rose-50/50 text-rose-400';
+            html += `<td class="p-1 text-center ${cls} text-[10px] font-bold" title="${escapeHtml(holInfo ? holInfo.keterangan : 'Akhir Pekan')}">${label}</td>`;
           } else if (st === '1') {
             if (isToday) {
               html += `

@@ -142,6 +142,44 @@ function handleApiRequest(params) {
       } else {
         result = { success: true, message: setupAllUsers() };
       }
+    } else if (action === 'getAvailableYears') {
+      result = getAvailableYears(params.token);
+    } else if (action === 'getTahunKegiatanOverview') {
+      result = getTahunKegiatanOverview(params.token);
+    } else if (action === 'createAndCloneTahunKegiatan') {
+      result = createAndCloneTahunKegiatan(params.token, params);
+    } else if (action === 'updateTahunKegiatanConfig') {
+      result = updateTahunKegiatanConfig(params.token, params);
+    } else if (action === 'deleteTahunKegiatan') {
+      result = deleteTahunKegiatan(params.token, params);
+    } else if (action === 'getYearTemplateConfig') {
+      result = getYearTemplateConfig(params.token, params.tahun || params.year, params.username || params.employeeUsername);
+    } else if (action === 'saveYearTemplateConfig') {
+      result = saveYearTemplateConfig(params.token, params);
+    } else if (action === 'cloneSingleEmployeeSheet') {
+      result = cloneSingleEmployeeSheet(params.token, params);
+    } else if (action === 'getHariLiburList') {
+      result = getHariLiburList(params.token, params.tahun || params.year);
+    } else if (action === 'saveHariLiburItem') {
+      result = saveHariLiburItem(params.token, params);
+    } else if (action === 'deleteHariLiburItem') {
+      result = deleteHariLiburItem(params.token, params);
+    } else if (action === 'seedHariLibur2027') {
+      result = seedHariLibur2027(params.token);
+    } else if (action === 'formatAndSyncYearSheets') {
+      result = formatAndSyncYearSheets(params.token, params);
+    } else if (action === 'getEmployeeScheduleGridAdmin') {
+      result = getEmployeeScheduleGridAdmin(params.token, params.tahun || params.year, params.bulan || params.month, params.username);
+    } else if (action === 'saveEmployeeScheduleGridAdmin') {
+      result = saveEmployeeScheduleGridAdmin(params.token, params);
+    } else if (action === 'bulkUpdateSecurityShifts') {
+      result = bulkUpdateSecurityShifts(params.token, params);
+    } else if (action === 'syncSecurityOfficersToJadwal') {
+      result = syncSecurityOfficersToJadwal(params.token, params.bulan, params.tahun);
+    } else if (action === 'saveStaffEmployee') {
+      result = saveStaffEmployee(params.token, params);
+    } else if (action === 'deleteStaffEmployee') {
+      result = deleteStaffEmployee(params.token, params);
     } else if (action === 'testGoogleDriveAccess') {
       var driveSess = getSessionUser(params.token);
       if (!driveSess || !isManagerSession(driveSess)) {

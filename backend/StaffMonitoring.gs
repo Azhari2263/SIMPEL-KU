@@ -16,7 +16,12 @@ function getDashboardData(token, bulan, tahun) {
     }
 
     const ss = getDb();
-    const sheet = findEmployeeSheet(ss, session.namaSheet, session.namaPegawai, session.username);
+    const targetYear = tahun ? Number(tahun) : new Date().getFullYear();
+    const yearReadAccess = checkYearAccess(ss, targetYear, session, false);
+    if (!yearReadAccess.allowed) {
+      return { success: false, message: yearReadAccess.message };
+    }
+    const sheet = findEmployeeSheet(ss, session.namaSheet, session.namaPegawai, session.username, targetYear);
     if (!sheet) {
       // Jika petugas keamanan dan belum memiliki sheet kebersihan terpisah
       if (session.jenis === 'KEAMANAN KANTOR') {
@@ -122,9 +127,14 @@ function getMonitoringData(token, jenis, bulan, tahun, filterRuangan, filterStat
     }
 
     const ss = getDb();
-    const sheet = findEmployeeSheet(ss, session.namaSheet, session.namaPegawai, session.username);
+    const targetYear = tahun ? Number(tahun) : new Date().getFullYear();
+    const yearReadAccess = checkYearAccess(ss, targetYear, session, false);
+    if (!yearReadAccess.allowed) {
+      return { success: false, message: yearReadAccess.message };
+    }
+    const sheet = findEmployeeSheet(ss, session.namaSheet, session.namaPegawai, session.username, targetYear);
     if (!sheet) {
-      return { success: false, message: "Sheet monitoring '" + session.namaSheet + "' tidak ditemukan pada spreadsheet." };
+      return { success: false, message: "Sheet monitoring '" + getTargetSheetNameForYear(session.namaSheet, targetYear) + "' belum tersedia untuk tahun " + targetYear + "." };
     }
 
     const parsedData = readSheetMonitoring(sheet, bulan, tahun);
@@ -191,7 +201,8 @@ function getMonitoringData(token, jenis, bulan, tahun, filterRuangan, filterStat
         activeDays: parsedData.activeDays,
         headers: parsedData.headers,
         items: filteredItems,
-        daftarRuangan: parsedData.daftarRuangan
+        daftarRuangan: parsedData.daftarRuangan,
+        holidays: parsedData.holidays || {}
       }
     };
 
@@ -221,22 +232,6 @@ function updateMonitoringStatus(token, rowIndex, colIndex, newStatus, dayNum, mo
       return { success: false, message: "Koneksi spreadsheet gagal." };
     }
 
-    let sheet = null;
-    const isManager = isManagerSession(session);
-    if (targetSheetName && isManager && !isSystemSheetName(targetSheetName)) {
-      sheet = findSheet(ss, targetSheetName);
-    }
-    if (!sheet) {
-      sheet = findEmployeeSheet(ss, session.namaSheet, session.namaPegawai, session.username);
-    }
-
-    const rIdx = Number(rowIndex);
-    const cIdx = Number(colIndex);
-
-    if (!rIdx || !cIdx || rIdx < 1 || cIdx < 1) {
-      return { success: false, message: "Koordinat cell tidak valid (Baris: " + rIdx + ", Kolom: " + cIdx + ")." };
-    }
-
     const now = new Date();
     const currentYear = now.getFullYear();
     const currentMonth = now.getMonth() + 1;
@@ -248,6 +243,27 @@ function updateMonitoringStatus(token, rowIndex, colIndex, newStatus, dayNum, mo
 
     if (isNaN(targetDay) || targetDay < 1 || targetDay > 31 || isNaN(targetMonth) || targetMonth < 1 || targetMonth > 12 || isNaN(targetYear) || targetYear < 2020) {
       return { success: false, message: "Tanggal target tidak valid." };
+    }
+
+    const isManager = isManagerSession(session);
+    const yearWriteAccess = checkYearAccess(ss, targetYear, session, true);
+    if (!yearWriteAccess.allowed) {
+      return { success: false, message: yearWriteAccess.message };
+    }
+
+    let sheet = null;
+    if (targetSheetName && isManager && !isSystemSheetName(targetSheetName)) {
+      sheet = findEmployeeSheet(ss, targetSheetName, '', '', targetYear);
+    }
+    if (!sheet) {
+      sheet = findEmployeeSheet(ss, session.namaSheet, session.namaPegawai, session.username, targetYear);
+    }
+
+    const rIdx = Number(rowIndex);
+    const cIdx = Number(colIndex);
+
+    if (!rIdx || !cIdx || rIdx < 1 || cIdx < 1) {
+      return { success: false, message: "Koordinat cell tidak valid (Baris: " + rIdx + ", Kolom: " + cIdx + ")." };
     }
 
     const isToday = (targetYear === currentYear && targetMonth === currentMonth && targetDay === currentDay);
@@ -420,7 +436,12 @@ function getRekapMonitoring(token, bulan, tahun) {
     }
 
     const ss = getDb();
-    const sheet = findEmployeeSheet(ss, session.namaSheet, session.namaPegawai, session.username);
+    const rekapYear = tahun ? Number(tahun) : new Date().getFullYear();
+    const yearReadAccess = checkYearAccess(ss, rekapYear, session, false);
+    if (!yearReadAccess.allowed) {
+      return { success: false, message: yearReadAccess.message };
+    }
+    const sheet = findEmployeeSheet(ss, session.namaSheet, session.namaPegawai, session.username, rekapYear);
     if (!sheet) {
       if (session.jenis === 'KEAMANAN KANTOR' || session.unit === 'Keamanan') {
         const now = new Date();
@@ -549,6 +570,19 @@ function readSheetMonitoring(sheet, bulan, tahun) {
   const now = new Date();
   const selectedMonth = bulan ? Number(bulan) : (now.getMonth() + 1);
   const selectedYear = tahun ? Number(tahun) : now.getFullYear();
+
+  // Safety guard: Pastikan sheet dengan akhiran tahun tidak dibaca untuk tahun berbeda
+  if (sheet && !isSheetMatchingYear(sheet.getName(), selectedYear)) {
+    return { items: [], daysInMonth: new Date(selectedYear, selectedMonth, 0).getDate(), activeDays: [], daftarRuangan: [], headers: [], jenis: 'Kebersihan' };
+  }
+
+  // Hormati batas bulan aktif jika tahun dikonfigurasi di TahunKegiatan
+  try {
+    const yrCfg = (typeof getTahunConfig === 'function') ? getTahunConfig(getDb(), selectedYear) : null;
+    if (yrCfg && (selectedMonth < yrCfg.bulanMulai || selectedMonth > yrCfg.bulanSelesai)) {
+      return { items: [], daysInMonth: new Date(selectedYear, selectedMonth, 0).getDate(), activeDays: [], daftarRuangan: [], headers: [], jenis: 'Kebersihan' };
+    }
+  } catch (eYr) { /* abaikan */ }
 
   // Cek in-memory cache dan Script Cache untuk menghindari re-parsing berulang
   const memKey = sheet.getName() + "_" + selectedMonth + "_" + selectedYear;
@@ -772,6 +806,9 @@ function readSheetMonitoring(sheet, bulan, tahun) {
   let currentRuangan = 'Umum';
   const items = [];
   const ruanganSet = new Set();
+  const holidayMonthMap = (typeof getHariLiburByMonthMap === 'function')
+    ? getHariLiburByMonthMap(getDb(), selectedYear, selectedMonth)
+    : {};
 
   for (let r = dataStartRow; r < values.length; r++) {
     const row = values[r];
@@ -819,14 +856,15 @@ function readSheetMonitoring(sheet, bulan, tahun) {
       const valStr = String(val !== null && val !== undefined ? val : '').trim().toUpperCase();
       const dateObj = new Date(selectedYear, selectedMonth - 1, d);
       const isWeekend = (dateObj.getDay() === 0 || dateObj.getDay() === 6);
+      const isHoliday = Boolean(holidayMonthMap[d]);
 
       if (val === true || val === 1 || val === '1' || val === '✓' || valStr === 'TRUE' || valStr === 'V') {
         dailyStatus[d] = '1';
         selesaiCount++;
         scheduledDaysCount++;
       } else if (val === false || val === 0 || val === '0' || valStr === 'FALSE') {
-        // Jika akhir pekan (Sabtu/Minggu) pada unit Kebersihan/Pelayanan dan tidak ada tugas khusus, tandai non-aktif
-        if (isWeekend && jenis !== 'Keamanan') {
+        // Jika akhir pekan (Sabtu/Minggu) atau Hari Libur Nasional / Cuti Bersama pada unit Kebersihan/Pelayanan, tandai non-aktif
+        if ((isWeekend || isHoliday) && jenis !== 'Keamanan') {
           dailyStatus[d] = '-';
         } else {
           dailyStatus[d] = '0';
@@ -855,7 +893,8 @@ function readSheetMonitoring(sheet, bulan, tahun) {
     activeDays: activeDays,
     headers: dateRow,
     daftarRuangan: Array.from(ruanganSet),
-    jenis: jenis
+    jenis: jenis,
+    holidays: holidayMonthMap
   };
 
   // Simpan ke in-memory cache dan CacheService untuk akselerasi

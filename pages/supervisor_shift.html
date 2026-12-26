@@ -11,8 +11,14 @@
                 </h3>
                 <p class="text-xs text-slate-400 mt-0.5">Pantau jadwal piket satpam bulanan dan ubah jadwal shift harian secara langsung</p>
               </div>
-              <div class="flex items-center gap-2">
-                <button onclick="loadJadwalPiketSecurityMatrix(true)" class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5">
+              <div class="flex flex-wrap items-center gap-2">
+                <button onclick="openSwapShiftModal()" class="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer">
+                  <i class="fa-solid fa-right-left"></i> Tukar Shift
+                </button>
+                <button onclick="syncSecurityOfficersAction()" class="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer" title="Pastikan seluruh petugas keamanan di sheet Users ada di jadwal tahun ini">
+                  <i class="fa-solid fa-user-plus"></i> Sinkron Petugas
+                </button>
+                <button onclick="loadJadwalPiketSecurityMatrix(true)" class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer">
                   <i class="fa-solid fa-rotate"></i> Muat Ulang
                 </button>
               </div>
@@ -20,7 +26,52 @@
 
             <!-- Pilih Petugas Satpam -->
             <div class="space-y-3">
-              <label class="block text-xs font-bold text-slate-700">Pilih Petugas Satpam untuk Melihat & Mengubah Jadwal:</label>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <label class="block text-xs font-bold text-slate-700">Pilih Petugas Satpam untuk Melihat & Mengubah Jadwal:</label>
+                <div id="secOfficerCrudActions" class="hidden flex items-center gap-1.5">
+                  <button type="button" onclick="openSecOfficerForm(false)" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer">
+                    <i class="fa-solid fa-user-plus text-[10px]"></i> Tambah
+                  </button>
+                  <button type="button" onclick="openSecOfficerForm(true)" class="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer">
+                    <i class="fa-solid fa-pen text-[10px]"></i> Edit
+                  </button>
+                  <button type="button" onclick="deleteSelectedSecOfficer()" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer">
+                    <i class="fa-solid fa-trash text-[10px]"></i> Hapus
+                  </button>
+                </div>
+              </div>
+
+              <!-- Form Ringkas Tambah / Edit Petugas Keamanan (Khusus Admin, tersimpan di sheet Users) -->
+              <div id="secOfficerFormBox" class="hidden p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5 text-xs">
+                <div class="flex items-center justify-between">
+                  <span class="font-bold text-emerald-900" id="secOfficerFormTitle">Tambah Petugas Keamanan Baru</span>
+                  <button type="button" onclick="closeSecOfficerForm()" class="text-slate-400 hover:text-slate-600 cursor-pointer"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <input type="hidden" id="secOfficerOriginalUsername">
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <div>
+                    <label class="block text-[10px] font-bold text-slate-600 mb-0.5">Nama Petugas <span class="text-rose-500">*</span></label>
+                    <input type="text" id="secOfficerNama" placeholder="Contoh: Hendra Wijaya" class="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800">
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-bold text-slate-600 mb-0.5">Username (opsional)</label>
+                    <input type="text" id="secOfficerUsername" placeholder="Otomatis dari nama" class="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800">
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-bold text-slate-600 mb-0.5">NIP / ID Pegawai (opsional)</label>
+                    <input type="text" id="secOfficerNip" placeholder="Contoh: PJLP-KM-007" class="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800">
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-bold text-slate-600 mb-0.5">Password <span id="secOfficerPassHint" class="font-normal text-slate-400">(opsional)</span></label>
+                    <input type="text" id="secOfficerPassword" placeholder="Default: username123" class="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800">
+                  </div>
+                </div>
+                <div class="flex items-center justify-end gap-2 pt-1">
+                  <button type="button" onclick="closeSecOfficerForm()" class="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 font-bold cursor-pointer">Batal</button>
+                  <button type="button" id="btnSaveSecOfficer" onclick="submitSecOfficerForm()" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer">Simpan Petugas</button>
+                </div>
+              </div>
+
               <div id="secOfficerTabsContainer" class="flex items-center gap-2 overflow-x-auto pb-1">
                 <!-- Dinamis diisi tab nama-nama satpam -->
               </div>
@@ -134,6 +185,77 @@
                   <i class="fa-solid fa-floppy-disk"></i>
                   <span>Simpan Perubahan Jadwal</span>
                 </button>
+              </div>
+            </div>
+
+            <!-- Panel Isi Cepat / Pola Shift & Salin Bulan (Fleksibel untuk Admin/Pengawas) -->
+            <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div>
+                  <h4 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                    <i class="fa-solid fa-wand-magic-sparkles text-indigo-500"></i> Isi Cepat Pola Shift & Salin Jadwal Bulanan
+                  </h4>
+                  <p class="text-[11px] text-slate-500 mt-0.5">Isi jadwal kosong dengan cepat memakai pola berulang atau menyalin dari bulan/tahun lain.</p>
+                </div>
+              </div>
+              <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                <!-- Pola Berulang untuk Petugas Terpilih -->
+                <div class="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-3">
+                  <p class="font-bold text-slate-800">1. Terapkan Pola Shift (Petugas Terpilih)</p>
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label class="block text-[10px] font-bold text-slate-500 mb-1">Dari Tanggal</label>
+                      <input type="number" id="secPatternStartDay" min="1" max="31" value="1" class="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold">
+                    </div>
+                    <div>
+                      <label class="block text-[10px] font-bold text-slate-500 mb-1">Sampai Tanggal</label>
+                      <input type="number" id="secPatternEndDay" min="1" max="31" value="31" class="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold">
+                    </div>
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-bold text-slate-500 mb-1">Pola Berulang (pisah koma: P, S, M, O)</label>
+                    <input type="text" id="secPatternInput" value="P,S,M,O" placeholder="Contoh: P,S,M,O atau P,P,S,S,M,M,O,O" class="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-mono font-bold text-slate-800">
+                    <div class="flex flex-wrap gap-1.5 mt-1.5">
+                      <button type="button" onclick="document.getElementById('secPatternInput').value='P,S,M,O'" class="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-semibold hover:bg-indigo-50 cursor-pointer">P,S,M,O</button>
+                      <button type="button" onclick="document.getElementById('secPatternInput').value='P,P,S,S,M,M,O,O'" class="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-semibold hover:bg-indigo-50 cursor-pointer">P,P,S,S,M,M,O,O</button>
+                      <button type="button" onclick="document.getElementById('secPatternInput').value='P'" class="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-semibold hover:bg-blue-50 cursor-pointer">Semua P</button>
+                      <button type="button" onclick="document.getElementById('secPatternInput').value='O'" class="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-semibold hover:bg-slate-100 cursor-pointer">Semua O</button>
+                    </div>
+                  </div>
+                  <button type="button" onclick="submitBulkShiftPattern()" class="w-full px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition cursor-pointer">
+                    <i class="fa-solid fa-bolt mr-1"></i> Terapkan Pola ke Petugas Terpilih
+                  </button>
+                </div>
+
+                <!-- Salin Jadwal dari Bulan/Tahun Lain -->
+                <div class="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-3">
+                  <p class="font-bold text-slate-800">2. Salin Jadwal dari Bulan / Tahun Sebelumnya</p>
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label class="block text-[10px] font-bold text-slate-500 mb-1">Bulan Sumber</label>
+                      <select id="secCopySourceMonth" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold">
+                        <option value="1">Januari</option><option value="2">Februari</option><option value="3">Maret</option>
+                        <option value="4">April</option><option value="5">Mei</option><option value="6">Juni</option>
+                        <option value="7">Juli</option><option value="8">Agustus</option><option value="9">September</option>
+                        <option value="10">Oktober</option><option value="11">November</option><option value="12">Desember</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block text-[10px] font-bold text-slate-500 mb-1">Tahun Sumber</label>
+                      <input type="number" id="secCopySourceYear" min="2020" max="2100" value="2026" class="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold">
+                    </div>
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-bold text-slate-500 mb-1">Cakupan Petugas</label>
+                    <select id="secCopyScope" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold">
+                      <option value="SEMUA">Semua Petugas Keamanan</option>
+                      <option value="ACTIVE">Hanya Petugas Terpilih</option>
+                    </select>
+                  </div>
+                  <button type="button" onclick="submitCopySecurityMonth()" class="w-full px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs transition cursor-pointer">
+                    <i class="fa-solid fa-copy mr-1"></i> Salin Jadwal ke Bulan Aktif
+                  </button>
+                </div>
               </div>
             </div>
           </div>

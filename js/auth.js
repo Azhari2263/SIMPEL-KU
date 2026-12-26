@@ -25,6 +25,8 @@ function showLoginPage() {
 
       if (typeof clearManagerClientCache === 'function') clearManagerClientCache();
       if (typeof resetExportModuleState === 'function') resetExportModuleState();
+      if (typeof _cachedTahunOverview !== 'undefined') _cachedTahunOverview = null;
+      window._availableYears = [];
       if (typeof chartTrenInstance !== 'undefined' && chartTrenInstance) {
         try { chartTrenInstance.destroy(); } catch (e) {}
         chartTrenInstance = null;
@@ -40,7 +42,7 @@ function showLoginPage() {
       });
     }
 
-function initAuthenticatedApp() {
+async function initAuthenticatedApp() {
       document.getElementById('loginPage').classList.add('hidden');
       document.getElementById('mainApp').classList.remove('hidden');
 
@@ -71,6 +73,18 @@ function initAuthenticatedApp() {
         activeView = 'dashboard';
       }
 
+      if (typeof loadAvailableYears === 'function') {
+        if (window._loginYearsPayload && Array.isArray(window._loginYearsPayload.years) && window._loginYearsPayload.years.length > 0) {
+          const yData = window._loginYearsPayload;
+          window._loginYearsPayload = null;
+          window._availableYears = yData.years;
+          populateYearSelectElement('globalYearSelect', yData.years, String(yData.defaultYear));
+          populateYearSelectElement('exportYearSelect', yData.years, String(yData.defaultYear));
+        } else {
+          await loadAvailableYears(null);
+        }
+      }
+
       navigateTo(activeView);
     }
 
@@ -93,6 +107,7 @@ async function handleLogin(event) {
         if (res && res.success) {
           sessionToken  = res.token;
           currentUser   = res.user;
+          window._loginYearsPayload = res.availableYearsData || null;
           sessionStorage.setItem('simpelkeb_token', res.token);
           sessionStorage.setItem('simpelkeb_user', JSON.stringify(res.user));
           showToast('Login berhasil! Selamat datang, ' + res.user.namaPegawai, 'success');

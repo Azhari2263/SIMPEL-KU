@@ -33,7 +33,14 @@ async function loadJadwalPiketSecurityMatrix(forceRefresh = false) {
     }
 
 function renderSecurityShiftMatrixUI(data) {
+      const crudActions = document.getElementById('secOfficerCrudActions');
+      if (crudActions) {
+        crudActions.classList.toggle('hidden', typeof isAdminRole !== 'function' || !isAdminRole(currentUser));
+      }
+
       if (!data || !data.officers || !data.officers.length) {
+        const tc = document.getElementById('secOfficerTabsContainer');
+        if (tc) tc.innerHTML = '<span class="text-xs text-slate-400">Belum ada petugas keamanan terdaftar.</span>';
         const mc = document.getElementById('securityMatrixContainer');
         if (mc) mc.innerHTML = '<div class="py-12 text-center text-slate-400 text-xs">Tidak ada data jadwal piket security bulan ini.</div>';
         return;
@@ -65,6 +72,7 @@ function renderSecurityShiftMatrixUI(data) {
 
       // 3. Render Full Monthly Matrix Table
       const matrixContainer = document.getElementById('securityMatrixContainer');
+      const secHolMap = data.holidays || {};
       if (matrixContainer) {
         let theadHtml = `
           <thead class="bg-slate-50 text-slate-600 uppercase text-[10px] tracking-wider font-semibold border-b border-slate-200">
@@ -73,7 +81,12 @@ function renderSecurityShiftMatrixUI(data) {
               ${schedCols.map(c => {
                 const hUp = String(c.hari || '').trim().toUpperCase();
                 const isWknd = hUp.startsWith('SA') || hUp.startsWith('MI');
-                return `<th class="py-2.5 px-2 text-center w-8 ${isWknd ? 'bg-rose-50 text-rose-600' : ''}">${c.tanggal}<br><span class="text-[9px] font-normal">${escapeHtml(c.hari || '')}</span></th>`;
+                const hol = secHolMap[c.tanggal] || null;
+                const thCls = hol
+                  ? (hol.jenis === 'CUTI_BERSAMA' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-700')
+                  : (isWknd ? 'bg-rose-50 text-rose-600' : '');
+                const thTitle = hol ? `${hol.jenis === 'CUTI_BERSAMA' ? 'Cuti Bersama' : 'Libur Nasional'}: ${hol.keterangan}` : '';
+                return `<th title="${escapeHtml(thTitle)}" class="py-2.5 px-2 text-center w-8 ${thCls}">${c.tanggal}<br><span class="text-[9px] font-normal">${escapeHtml(c.hari || '')}</span></th>`;
               }).join('')}
               <th class="py-2.5 px-3 text-center bg-slate-100 whitespace-nowrap">Total Kerja</th>
             </tr>
@@ -343,5 +356,267 @@ async function submitSwapShift() {
   } catch (err) {
     showLoader(false);
     showToast('Gagal swap shift: ' + err.message, 'error');
+  }
+}
+
+
+function openSwapShiftModal() {
+  const officers = (cachedSecurityMatrix && cachedSecurityMatrix.officers) ? cachedSecurityMatrix.officers : [];
+  if (officers.length < 2) {
+    showToast('Minimal dibutuhkan 2 petugas keamanan untuk menukar shift.', 'warning');
+    return;
+  }
+  const s1 = document.getElementById('swapNama1');
+  const s2 = document.getElementById('swapNama2');
+  const opts = officers.map(o => `<option value="${escapeHtml(o.namaPegawai)}">${escapeHtml(o.namaPegawai)}</option>`).join('');
+  if (s1) { s1.innerHTML = opts; s1.selectedIndex = secActiveOfficerIdx || 0; }
+  if (s2) { s2.innerHTML = opts; s2.selectedIndex = ((secActiveOfficerIdx || 0) + 1) % officers.length; }
+  const t1 = document.getElementById('swapTgl1');
+  const t2 = document.getElementById('swapTgl2');
+  if (t1) t1.value = String(secActiveDayNum || 1);
+  if (t2) t2.value = String(secActiveDayNum || 1);
+  openModal('modalSwapShift');
+}
+
+async function syncSecurityOfficersAction() {
+  const bulan = document.getElementById('globalMonthSelect')?.value;
+  const tahun = document.getElementById('globalYearSelect')?.value;
+  showLoader(true);
+  try {
+    const res = await callBackend('syncSecurityOfficersToJadwal', { token: sessionToken, bulan, tahun });
+    showLoader(false);
+    if (res && res.success) {
+      showToast(res.message || 'Daftar petugas berhasil disinkronkan.', 'success');
+      clearManagerClientCache();
+      loadJadwalPiketSecurityMatrix(true);
+    } else {
+      handleApiError(res);
+    }
+  } catch (err) {
+    showLoader(false);
+    showToast('Gagal sinkronisasi petugas: ' + err.message, 'error');
+  }
+}
+
+async function submitBulkShiftPattern() {
+  if (!cachedSecurityMatrix || !cachedSecurityMatrix.officers || !cachedSecurityMatrix.officers.length) {
+    showToast('Muat jadwal petugas terlebih dahulu.', 'warning');
+    return;
+  }
+  const officer = cachedSecurityMatrix.officers[secActiveOfficerIdx];
+  if (!officer) return;
+
+  const startDay = Number(document.getElementById('secPatternStartDay')?.value || 1);
+  const endDay = Number(document.getElementById('secPatternEndDay')?.value || 31);
+  const pattern = String(document.getElementById('secPatternInput')?.value || 'P,S,M,O').trim();
+  const bulan = Number(document.getElementById('globalMonthSelect')?.value);
+  const tahun = Number(document.getElementById('globalYearSelect')?.value);
+
+  showLoader(true);
+  try {
+    const res = await callBackend('bulkUpdateSecurityShifts', {
+      token: sessionToken,
+      mode: 'PATTERN',
+      namaPegawai: officer.namaPegawai,
+      startDay,
+      endDay,
+      pattern,
+      bulan,
+      tahun
+    });
+    showLoader(false);
+    if (res && res.success) {
+      showToast(res.message || 'Pola shift berhasil diterapkan!', 'success');
+      clearManagerClientCache();
+      loadJadwalPiketSecurityMatrix(true);
+    } else {
+      handleApiError(res);
+    }
+  } catch (err) {
+    showLoader(false);
+    showToast('Gagal menerapkan pola shift: ' + err.message, 'error');
+  }
+}
+
+async function submitCopySecurityMonth() {
+  const sourceMonth = Number(document.getElementById('secCopySourceMonth')?.value || 1);
+  const sourceYear = Number(document.getElementById('secCopySourceYear')?.value || 2026);
+  const scope = document.getElementById('secCopyScope')?.value || 'SEMUA';
+  const bulan = Number(document.getElementById('globalMonthSelect')?.value);
+  const tahun = Number(document.getElementById('globalYearSelect')?.value);
+
+  let namaPegawai = 'SEMUA';
+  if (scope === 'ACTIVE') {
+    const off = cachedSecurityMatrix && cachedSecurityMatrix.officers && cachedSecurityMatrix.officers[secActiveOfficerIdx];
+    if (!off) {
+      showToast('Pilih petugas terlebih dahulu.', 'warning');
+      return;
+    }
+    namaPegawai = off.namaPegawai;
+  }
+
+  showLoader(true);
+  try {
+    const res = await callBackend('bulkUpdateSecurityShifts', {
+      token: sessionToken,
+      mode: 'COPY_MONTH',
+      sourceMonth,
+      sourceYear,
+      namaPegawai,
+      bulan,
+      tahun
+    });
+    showLoader(false);
+    if (res && res.success) {
+      showToast(res.message || 'Jadwal bulan berhasil disalin!', 'success');
+      clearManagerClientCache();
+      loadJadwalPiketSecurityMatrix(true);
+    } else {
+      handleApiError(res);
+    }
+  } catch (err) {
+    showLoader(false);
+    showToast('Gagal menyalin jadwal: ' + err.message, 'error');
+  }
+}
+
+
+/* ========================================================================
+ * PENGELOLAAN DAFTAR NAMA PEGAWAI TIM KEAMANAN (KHUSUS ADMIN)
+ * Tersimpan permanen pada sheet Users yang sudah ada tanpa ubah skema DB!
+ * ======================================================================== */
+function openSecOfficerForm(isEdit = false) {
+  if (typeof isAdminRole !== 'function' || !isAdminRole(currentUser)) {
+    showToast('Akses ditolak. Hanya Admin yang dapat mengelola daftar petugas keamanan.', 'error');
+    return;
+  }
+  const box = document.getElementById('secOfficerFormBox');
+  if (!box) return;
+
+  if (isEdit) {
+    const officers = (cachedSecurityMatrix && cachedSecurityMatrix.officers) ? cachedSecurityMatrix.officers : [];
+    const off = officers[secActiveOfficerIdx];
+    if (!off) {
+      showToast('Pilih petugas yang ingin diedit terlebih dahulu.', 'warning');
+      return;
+    }
+    document.getElementById('secOfficerFormTitle').innerText = 'Edit Data Petugas Keamanan';
+    document.getElementById('secOfficerOriginalUsername').value = off.username || '';
+    document.getElementById('secOfficerNama').value = off.namaPegawai || '';
+    document.getElementById('secOfficerUsername').value = off.username || '';
+    document.getElementById('secOfficerNip').value = off.nip || '';
+    document.getElementById('secOfficerPassword').value = '';
+    const hint = document.getElementById('secOfficerPassHint');
+    if (hint) hint.innerText = '(kosongkan jika tidak diubah)';
+  } else {
+    document.getElementById('secOfficerFormTitle').innerText = 'Tambah Petugas Keamanan Baru';
+    document.getElementById('secOfficerOriginalUsername').value = '';
+    document.getElementById('secOfficerNama').value = '';
+    document.getElementById('secOfficerUsername').value = '';
+    document.getElementById('secOfficerNip').value = '';
+    document.getElementById('secOfficerPassword').value = '';
+    const hint = document.getElementById('secOfficerPassHint');
+    if (hint) hint.innerText = '(opsional, default: username123)';
+  }
+
+  box.classList.remove('hidden');
+  document.getElementById('secOfficerNama')?.focus();
+}
+
+function closeSecOfficerForm() {
+  const box = document.getElementById('secOfficerFormBox');
+  if (box) box.classList.add('hidden');
+}
+
+async function submitSecOfficerForm() {
+  const originalUsername = document.getElementById('secOfficerOriginalUsername')?.value?.trim() || '';
+  const namaPegawai = document.getElementById('secOfficerNama')?.value?.trim() || '';
+  const username = document.getElementById('secOfficerUsername')?.value?.trim() || '';
+  const nip = document.getElementById('secOfficerNip')?.value?.trim() || '';
+  const password = document.getElementById('secOfficerPassword')?.value || '';
+  const bulan = document.getElementById('globalMonthSelect')?.value;
+  const tahun = document.getElementById('globalYearSelect')?.value;
+
+  if (!namaPegawai || namaPegawai.length < 2) {
+    showToast('Nama petugas keamanan wajib diisi (minimal 2 karakter).', 'warning');
+    return;
+  }
+
+  const btn = document.getElementById('btnSaveSecOfficer');
+  if (btn) { btn.disabled = true; btn.innerText = 'Menyimpan...'; }
+  showLoader(true);
+  try {
+    const res = await callBackend('saveStaffEmployee', {
+      token: sessionToken,
+      originalUsername,
+      namaPegawai,
+      unit: 'Keamanan',
+      username,
+      nip,
+      password
+    });
+
+    if (res && res.success) {
+      // Jika tambah petugas baru, coba sinkronkan barisnya ke jadwal tahun aktif (aman jika tahun ARSIP)
+      if (!originalUsername && bulan && tahun) {
+        try {
+          await callBackend('syncSecurityOfficersToJadwal', { token: sessionToken, bulan, tahun });
+        } catch (eSync) { /* abaikan bila tahun berstatus ARSIP */ }
+      }
+      showLoader(false);
+      if (btn) { btn.disabled = false; btn.innerText = 'Simpan Petugas'; }
+      closeSecOfficerForm();
+      showToast(res.message || 'Data petugas keamanan berhasil disimpan!', 'success');
+      clearManagerClientCache();
+      await loadJadwalPiketSecurityMatrix(true);
+    } else {
+      showLoader(false);
+      if (btn) { btn.disabled = false; btn.innerText = 'Simpan Petugas'; }
+      handleApiError(res);
+    }
+  } catch (err) {
+    showLoader(false);
+    if (btn) { btn.disabled = false; btn.innerText = 'Simpan Petugas'; }
+    showToast('Gagal menyimpan petugas keamanan: ' + err.message, 'error');
+  }
+}
+
+async function deleteSelectedSecOfficer() {
+  if (typeof isAdminRole !== 'function' || !isAdminRole(currentUser)) {
+    showToast('Akses ditolak. Hanya Admin yang dapat menghapus petugas keamanan.', 'error');
+    return;
+  }
+  const officers = (cachedSecurityMatrix && cachedSecurityMatrix.officers) ? cachedSecurityMatrix.officers : [];
+  const off = officers[secActiveOfficerIdx];
+  if (!off) {
+    showToast('Pilih petugas keamanan yang ingin dihapus.', 'warning');
+    return;
+  }
+  const ok = await showConfirmDialog({
+    title: 'Hapus Petugas Keamanan',
+    message: `Hapus "${off.namaPegawai}" dari daftar Tim Keamanan?`,
+    note: 'Jadwal dan data historis yang sudah tersimpan tidak akan dihapus.',
+    confirmText: 'Hapus Petugas',
+    variant: 'danger'
+  });
+  if (!ok) {
+    return;
+  }
+
+  showLoader(true);
+  try {
+    const res = await callBackend('deleteStaffEmployee', { token: sessionToken, username: off.username });
+    showLoader(false);
+    if (res && res.success) {
+      showToast(res.message || 'Petugas keamanan berhasil dihapus.', 'success');
+      secActiveOfficerIdx = 0;
+      clearManagerClientCache();
+      await loadJadwalPiketSecurityMatrix(true);
+    } else {
+      handleApiError(res);
+    }
+  } catch (err) {
+    showLoader(false);
+    showToast('Gagal menghapus petugas keamanan: ' + err.message, 'error');
   }
 }

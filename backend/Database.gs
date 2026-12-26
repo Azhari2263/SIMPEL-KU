@@ -27,20 +27,24 @@ var _cachedSheetsList = null;
 var _cachedSheetsMap = null;
 var _cachedUserList = null;
 var _cachedParsedMonitoring = {};
-var _cachedJadwalRawValues = null;
-var _cachedJadwalDispValues = null;
+var _cachedJadwalRawValues = {};
+var _cachedJadwalDispValues = {};
 var _cachedJadwalGrid = {};
 var _cachedBuktiDukungMap = {};
+var _cachedTahunConfigMap = null;
+var _cachedHariLiburByYear = {};
 
 function resetMemoryCache() {
   _cachedSheetsList = null;
   _cachedSheetsMap = null;
   _cachedUserList = null;
   _cachedParsedMonitoring = {};
-  _cachedJadwalRawValues = null;
-  _cachedJadwalDispValues = null;
+  _cachedJadwalRawValues = {};
+  _cachedJadwalDispValues = {};
   _cachedJadwalGrid = {};
   _cachedBuktiDukungMap = {};
+  _cachedTahunConfigMap = null;
+  _cachedHariLiburByYear = {};
 }
 
 function getCachedSheets(ss) {
@@ -154,64 +158,146 @@ function findSheet(ss, sheetName) {
   return null;
 }
 
-function findJadwalSheet(ss) {
+function getBaseLegacyYear() {
+  return (typeof BASE_LEGACY_YEAR !== 'undefined' && BASE_LEGACY_YEAR) ? Number(BASE_LEGACY_YEAR) : 2026;
+}
+
+function getTargetSheetNameForYear(baseSheetName, year) {
+  var cleanBase = getBaseSheetName(baseSheetName || '');
+  var targetYear = year ? Number(year) : getBaseLegacyYear();
+  if (!cleanBase) return '';
+  if (targetYear === getBaseLegacyYear()) return cleanBase;
+  return cleanBase + '_' + targetYear;
+}
+
+function getTargetJadwalSheetNameForYear(year) {
+  var base = (typeof SHEET_NAMES !== 'undefined' && SHEET_NAMES.JADWAL_SECURITY) ? SHEET_NAMES.JADWAL_SECURITY : 'JadwalPiketSecurity';
+  return getTargetSheetNameForYear(base, year);
+}
+
+function isSheetMatchingYear(sheetName, targetYear) {
+  var baseYear = getBaseLegacyYear();
+  var yr = targetYear ? Number(targetYear) : baseYear;
+  var suffixYear = extractSheetYearSuffix(sheetName);
+  if (yr === baseYear) {
+    // Tahun dasar 2026: cocokkan sheet tanpa akhiran tahun atau eksplisit _2026
+    return suffixYear === null || suffixYear === baseYear;
+  }
+  // Tahun dinamis (2027, 2028, ...): WAJIB memiliki akhiran tahun yang persis sama
+  return suffixYear === yr;
+}
+
+function findJadwalSheet(ss, year) {
   if (!ss) ss = getDb();
   if (!ss) return null;
 
-  var sh = findSheet(ss, "JadwalPiketSecurity");
-  if (sh) return sh;
-
+  var baseYear = getBaseLegacyYear();
+  var targetYear = year ? Number(year) : baseYear;
   var cs = getCachedSheets(ss);
-  for (var i = 0; i < cs.list.length; i++) {
-    var nameUpper = cs.list[i].getName().toUpperCase();
-    if (nameUpper.includes('JADWAL') || nameUpper.includes('SECURITY') || nameUpper.includes('KEAMANAN') || nameUpper.includes('SATPAM')) {
-      return cs.list[i];
+
+  // 1. Cari sheet dengan nama eksplisit tahun terlebih dahulu (misal: JadwalPiketSecurity_2027)
+  var explicitName = 'JadwalPiketSecurity_' + targetYear;
+  if (cs.map[explicitName]) return cs.map[explicitName];
+  if (cs.map[explicitName.toLowerCase()]) return cs.map[explicitName.toLowerCase()];
+
+  // 2. Untuk tahun dasar 2026, gunakan sheet legacy tanpa akhiran tahun
+  if (targetYear === baseYear) {
+    var sh = findSheet(ss, "JadwalPiketSecurity");
+    if (sh && isSheetMatchingYear(sh.getName(), targetYear)) return sh;
+
+    for (var i = 0; i < cs.list.length; i++) {
+      var sName = cs.list[i].getName();
+      if (!isSheetMatchingYear(sName, targetYear)) continue;
+      var nameUpper = sName.toUpperCase();
+      if (nameUpper.includes('JADWAL') || nameUpper.includes('SECURITY') || nameUpper.includes('KEAMANAN') || nameUpper.includes('SATPAM')) {
+        return cs.list[i];
+      }
+    }
+    return null;
+  }
+
+  // 3. Untuk tahun dinamis (>= 2027 / non-2026), JANGAN pernah fallback ke sheet 2026
+  var explicitAlpha = getAlphaOnly(explicitName);
+  if (explicitAlpha && cs.map[explicitAlpha]) return cs.map[explicitAlpha];
+
+  for (var j = 0; j < cs.list.length; j++) {
+    var sName2 = cs.list[j].getName();
+    if (!isSheetMatchingYear(sName2, targetYear)) continue;
+    var baseUpper = getBaseSheetName(sName2).toUpperCase();
+    if (baseUpper.includes('JADWAL') && (baseUpper.includes('SECURITY') || baseUpper.includes('KEAMANAN') || baseUpper.includes('SATPAM') || baseUpper.includes('PIKET'))) {
+      return cs.list[j];
     }
   }
   return null;
 }
 
-function findEmployeeSheet(ss, namaSheet, namaPegawai, username) {
+function findEmployeeSheet(ss, namaSheet, namaPegawai, username, year) {
   if (!ss) return null;
-  if (namaSheet && !isSystemSheetName(namaSheet)) {
-    var sh = findSheet(ss, namaSheet);
-    if (sh && !isSystemSheetName(sh.getName())) return sh;
-  }
-  if (namaPegawai && !isSystemSheetName(namaPegawai)) {
-    var sh = findSheet(ss, namaPegawai);
-    if (sh && !isSystemSheetName(sh.getName())) return sh;
-  }
-  if (username && !isSystemSheetName(username)) {
-    var sh = findSheet(ss, username);
-    if (sh && !isSystemSheetName(sh.getName())) return sh;
+  var baseYear = getBaseLegacyYear();
+  var targetYear = year ? Number(year) : baseYear;
+  var cs = getCachedSheets(ss);
+
+  var cleanBaseSheet = getBaseSheetName(namaSheet || '');
+  var candidates = [cleanBaseSheet, namaPegawai, username].filter(function(x) {
+    return x && !isSystemSheetName(x);
+  });
+
+  // 1. Cek kecocokan nama eksplisit dengan akhiran tahun (contoh: YuniJuniarti_2027, juga _2026 bila ada)
+  for (var ci = 0; ci < candidates.length; ci++) {
+    var cName = String(candidates[ci]).trim();
+    var cAlpha = getAlphaOnly(getBaseSheetName(cName));
+    var explicitName = getBaseSheetName(cName) + '_' + targetYear;
+    if (cs.map[explicitName] && !isSystemSheetName(cs.map[explicitName].getName())) return cs.map[explicitName];
+    if (cs.map[explicitName.toLowerCase()] && !isSystemSheetName(cs.map[explicitName.toLowerCase()].getName())) return cs.map[explicitName.toLowerCase()];
+
+    var explicitAlpha = cAlpha + String(targetYear);
+    if (cAlpha && cs.map[explicitAlpha] && !isSystemSheetName(cs.map[explicitAlpha].getName())) return cs.map[explicitAlpha];
   }
 
-  var cs = getCachedSheets(ss);
+  // 2. Filter daftar sheet hanya yang sesuai dengan tahun target
+  var yearSheets = cs.list.filter(function(sh) {
+    var rn = sh.getName();
+    return !isSystemSheetName(rn) && isSheetMatchingYear(rn, targetYear);
+  });
+
+  if (yearSheets.length === 0) return null;
+
   var uAlpha = getAlphaOnly(username || '');
   var pAlpha = getAlphaOnly(namaPegawai || '');
-  var sAlpha = getAlphaOnly(namaSheet || '');
+  var sAlpha = getAlphaOnly(cleanBaseSheet || '');
 
-  for (var i = 0; i < cs.list.length; i++) {
-    var rawName = cs.list[i].getName();
-    if (isSystemSheetName(rawName)) continue;
-    var sNameNorm = getAlphaOnly(rawName);
+  // 3. Exact base name / alpha match pada sheet tahun target
+  for (var i = 0; i < yearSheets.length; i++) {
+    var rawName = yearSheets[i].getName();
+    var baseRaw = getBaseSheetName(rawName);
+    var sNameNorm = getAlphaOnly(baseRaw);
     if (!sNameNorm) continue;
-    if ((uAlpha && sNameNorm === uAlpha) || (pAlpha && sNameNorm === pAlpha) || (sAlpha && sNameNorm === sAlpha)) return cs.list[i];
+    if ((sAlpha && sNameNorm === sAlpha) || (pAlpha && sNameNorm === pAlpha) || (uAlpha && sNameNorm === uAlpha)) {
+      return yearSheets[i];
+    }
     if ((uAlpha && isUserAliasMatch(sNameNorm, uAlpha)) || (pAlpha && isUserAliasMatch(sNameNorm, pAlpha)) || (sAlpha && isUserAliasMatch(sNameNorm, sAlpha))) {
-      return cs.list[i];
+      return yearSheets[i];
+    }
+  }
+
+  // 4. Token / substring fallback hanya dalam sheet tahun target (tidak pernah lintas tahun!)
+  if (sAlpha && sAlpha.length >= 4) {
+    for (var k = 0; k < yearSheets.length; k++) {
+      var sBaseNorm = getAlphaOnly(getBaseSheetName(yearSheets[k].getName()));
+      if (sBaseNorm && (sBaseNorm.indexOf(sAlpha) >= 0 || sAlpha.indexOf(sBaseNorm) >= 0)) {
+        return yearSheets[k];
+      }
     }
   }
 
   if (namaPegawai) {
     var tokens = normalizeName(namaPegawai).split(/\s+/).filter(function(t) { return t.length >= 3; });
-    for (var i = 0; i < cs.list.length; i++) {
-      var rawName2 = cs.list[i].getName();
-      if (isSystemSheetName(rawName2)) continue;
-      var sNameNorm = getAlphaOnly(rawName2);
+    for (var m = 0; m < yearSheets.length; m++) {
+      var sNameNorm2 = getAlphaOnly(getBaseSheetName(yearSheets[m].getName()));
       for (var t = 0; t < tokens.length; t++) {
         var tokNorm = getAlphaOnly(tokens[t]);
-        if (tokNorm.length >= 3 && sNameNorm.indexOf(tokNorm) >= 0) {
-          return cs.list[i];
+        if (tokNorm.length >= 3 && sNameNorm2.indexOf(tokNorm) >= 0) {
+          return yearSheets[m];
         }
       }
     }

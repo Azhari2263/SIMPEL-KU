@@ -42,115 +42,134 @@
 }
 
 /* Custom Scrollbar */
-    ::-webkit-scrollbar {
-      width: 5px;
-      height: 5px;
-    }
-    ::-webkit-scrollbar-track {
-      background: #f1f5f9;
-    }
-    ::-webkit-scrollbar-thumb {
-      background: #cbd5e1;
-      border-radius: 9999px;
-    }
-    ::-webkit-scrollbar-thumb:hover {
-      background: #94a3b8;
-    }
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
 
-    /* Navigation Item Styling */
-    .nav-item {
-      color: #475569;
-      transition: all 0.2s ease;
-    }
-    .nav-item:hover {
-      background-color: #f8fafc;
-      color: #1e40af;
-    }
-    .nav-item.active {
-      background: linear-gradient(135deg, #1e40af 0%, #2563eb 100%);
-      color: #ffffff;
-      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.25);
-    }
+/* Navigation Item Styling — Clean Institutional Active State */
+.nav-item {
+  color: #475569;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.nav-item:hover {
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+.nav-item.active {
+  background-color: #1e40af;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(30, 64, 175, 0.18);
+}
+.nav-item.active i {
+  color: #ffffff !important;
+}
 
-    /* Period Tab Switcher */
-    .period-tab {
-      transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-    .period-tab.active {
-      background-color: #ffffff;
-      color: #1e40af;
-      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
-      font-weight: 700;
-    }
+/* Period Tab Switcher */
+.period-tab {
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.period-tab.active {
+  background-color: #ffffff;
+  color: #1e40af;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  font-weight: 700;
+}
 
-    /* Checkbox & Cell Interactive Styling */
-    .check-cell {
-      transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
-      user-select: none;
-    }
-    .check-cell:not(.locked):not(.disabled):hover {
-      transform: scale(1.1);
-    }
-    .check-cell:not(.locked):not(.disabled):active {
-      transform: scale(0.92);
-    }
+/* Checkbox & Cell Interactive Styling */
+.check-cell {
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
+  user-select: none;
+}
+.check-cell:not(.locked):not(.disabled):hover {
+  transform: scale(1.06);
+}
+.check-cell:not(.locked):not(.disabled):active {
+  transform: scale(0.95);
+}
 
-    .badge-ruang {
-      background: #eff6ff;
-      color: #1d4ed8;
-      border: 1px solid #dbeafe;
-    }
+.badge-ruang {
+  background: #eff6ff;
+  color: #1e40af;
+  border: 1px solid #dbeafe;
+}
 
-    /* Hide scrollbars for clean slider elements */
-    .no-scrollbar::-webkit-scrollbar {
-      display: none;
-    }
-    .no-scrollbar {
-      -ms-overflow-style: none;
-      scrollbar-width: none;
-    }
+/* Hide scrollbars for clean slider elements */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
 
-    /* Guaranteed App Logo Gradient & Glow */
-    .app-logo-gradient {
-      background: linear-gradient(135deg, #1e40af 0%, #2563eb 50%, #f97316 100%) !important;
-    }
+/* Clean Institutional Brand Mark (no neon/mixed rainbow gradient) */
+.app-logo-gradient {
+  background-color: #1e40af !important;
+}
 
-    .app-logo-glow {
-      box-shadow: 0 10px 25px -5px rgba(37, 99, 235, 0.3), 0 8px 10px -6px rgba(249, 115, 22, 0.2);
-    }
+.app-logo-glow {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
 
-    /* Modern Card & Glassmorphism Utilities */
-    .modern-card {
-      background: #ffffff;
-      border: 1px solid rgba(226, 232, 240, 0.85);
-      border-radius: 1rem;
-      box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04), 0 1px 2px -1px rgba(0, 0, 0, 0.04);
-      transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-    .modern-card:hover {
-      box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.06), 0 2px 6px -2px rgba(0, 0, 0, 0.04);
-    }
+/* Unified Surface Card (replaces heavy shadows & undefined .glass-card) */
+.modern-card,
+.glass-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 1rem;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.modern-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+}
 
-    .glass-header {
-      background: rgba(255, 255, 255, 0.92);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-    }
+.glass-header {
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
 
-    /* Clean Table Styling */
-    .table-modern thead th {
-      letter-spacing: 0.05em;
-      font-weight: 700;
-      text-transform: uppercase;
-      font-size: 0.6875rem;
-      color: #64748b;
-    }
-    .table-modern tbody tr {
-      transition: background-color 0.15s ease;
-    }
-    .table-modern tbody tr:hover {
-      background-color: #f8fafc;
-    }
+/* Clean Focus Rings Across Inputs & Controls */
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+button:focus-visible {
+  outline: 2px solid rgba(37, 99, 235, 0.35);
+  outline-offset: 1px;
+}
+
+/* Clean Table Styling */
+.table-modern thead th {
+  letter-spacing: 0.04em;
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 0.6875rem;
+  color: #475569;
+  background-color: #f8fafc;
+  white-space: nowrap;
+}
+.table-modern tbody td {
+  vertical-align: middle;
+}
+.table-modern tbody tr {
+  transition: background-color 0.12s ease;
+}
+.table-modern tbody tr:hover {
+  background-color: #f8fafc;
+}
 
 /* ========================================================
    PWA & MOBILE RESPONSIVE OPTIMIZATIONS (ANDROID & IOS)
@@ -189,34 +208,32 @@ body {
   -webkit-overflow-scrolling: touch;
 }
 
-/* Mobile Clean UI Card & Modal Tweaks */
+/* Mobile Clean UI Card & Touch Target Tweaks */
 @media (max-width: 640px) {
-  .modern-card {
+  .modern-card,
+  .glass-card {
     border-radius: 0.875rem;
   }
-  
+
   .modal-dialog {
     max-height: calc(100vh - 2rem - var(--sat) - var(--sab));
   }
 
-  button, a {
+  button, a, select, input {
     touch-action: manipulation;
   }
-}
 
-/* PWA Install Button Pulsing Glow Animation */
-@keyframes pwa-pulse {
-  0%, 100% {
-    transform: scale(1);
-    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.2);
+  #globalMonthSelect {
+    max-width: 5.5rem;
   }
-  50% {
-    transform: scale(1.03);
-    box-shadow: 0 6px 18px rgba(37, 99, 235, 0.35);
+
+  #globalYearSelect {
+    max-width: 4.5rem;
   }
 }
 
+/* Remove distracting continuous pulse on PWA install button */
 .pwa-install-badge {
-  animation: pwa-pulse 2.5s infinite ease-in-out;
+  box-shadow: 0 1px 2px rgba(30, 64, 175, 0.18);
 }
 

@@ -617,7 +617,16 @@ function renderIntegratedMonitoringUI() {
       const mSel = document.getElementById('exportMonthSelect');
       const ySel = document.getElementById('exportYearSelect');
       if (mSel) mSel.value = curMonth;
-      if (ySel) ySel.value = curYear;
+      if (ySel) {
+        if (Array.isArray(window._availableYears) && window._availableYears.length > 0 && typeof populateYearSelectElement === 'function') {
+          populateYearSelectElement('exportYearSelect', window._availableYears, curYear);
+        } else if (typeof ensureSelectHasYearOption === 'function') {
+          ensureSelectHasYearOption(ySel, curYear);
+          ySel.value = curYear;
+        } else {
+          ySel.value = curYear;
+        }
+      }
 
       const isManager = isManagerRole(currentUser);
 

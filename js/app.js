@@ -102,6 +102,44 @@
             runner.getInspeksiMutuData(params.token, params.bulan, params.tahun, params.unit);
           } else if (action === 'saveInspeksiMutu') {
             runner.saveInspeksiMutu(params.token, params);
+          } else if (action === 'getAvailableYears') {
+            runner.getAvailableYears(params.token);
+          } else if (action === 'getTahunKegiatanOverview') {
+            runner.getTahunKegiatanOverview(params.token);
+          } else if (action === 'createAndCloneTahunKegiatan') {
+            runner.createAndCloneTahunKegiatan(params.token, params);
+          } else if (action === 'updateTahunKegiatanConfig') {
+            runner.updateTahunKegiatanConfig(params.token, params);
+          } else if (action === 'deleteTahunKegiatan') {
+            runner.deleteTahunKegiatan(params.token, params);
+          } else if (action === 'getYearTemplateConfig') {
+            runner.getYearTemplateConfig(params.token, params.tahun || params.year, params.username || params.employeeUsername);
+          } else if (action === 'saveYearTemplateConfig') {
+            runner.saveYearTemplateConfig(params.token, params);
+          } else if (action === 'cloneSingleEmployeeSheet') {
+            runner.cloneSingleEmployeeSheet(params.token, params);
+          } else if (action === 'getHariLiburList') {
+            runner.getHariLiburList(params.token, params.tahun || params.year);
+          } else if (action === 'saveHariLiburItem') {
+            runner.saveHariLiburItem(params.token, params);
+          } else if (action === 'deleteHariLiburItem') {
+            runner.deleteHariLiburItem(params.token, params);
+          } else if (action === 'seedHariLibur2027') {
+            runner.seedHariLibur2027(params.token);
+          } else if (action === 'formatAndSyncYearSheets') {
+            runner.formatAndSyncYearSheets(params.token, params);
+          } else if (action === 'getEmployeeScheduleGridAdmin') {
+            runner.getEmployeeScheduleGridAdmin(params.token, params.tahun || params.year, params.bulan || params.month, params.username);
+          } else if (action === 'saveEmployeeScheduleGridAdmin') {
+            runner.saveEmployeeScheduleGridAdmin(params.token, params);
+          } else if (action === 'bulkUpdateSecurityShifts') {
+            runner.bulkUpdateSecurityShifts(params.token, params);
+          } else if (action === 'syncSecurityOfficersToJadwal') {
+            runner.syncSecurityOfficersToJadwal(params.token, params.bulan, params.tahun);
+          } else if (action === 'saveStaffEmployee') {
+            runner.saveStaffEmployee(params.token, params);
+          } else if (action === 'deleteStaffEmployee') {
+            runner.deleteStaffEmployee(params.token, params);
           } else if (action === 'testGoogleDriveAccess') {
             runner.testGoogleDriveAccess();
           } else if (typeof runner[action] === 'function') {
@@ -151,10 +189,69 @@
       throw new Error('URL App Script belum dikonfigurasi.');
     }
 
+    window._availableYears = [];
+
+    function ensureSelectHasYearOption(sel, yearVal) {
+      if (!sel || !yearVal) return;
+      const yStr = String(yearVal);
+      if (!Array.from(sel.options).some(o => o.value === yStr)) {
+        const opt = document.createElement('option');
+        opt.value = yStr;
+        opt.textContent = yStr;
+        sel.appendChild(opt);
+      }
+    }
+
+    function populateYearSelectElement(selectId, yearsList, selectedYear) {
+      const sel = document.getElementById(selectId);
+      if (!sel) return;
+      const prevVal = selectedYear !== undefined && selectedYear !== null ? String(selectedYear) : sel.value;
+      sel.innerHTML = (yearsList || []).map(y => {
+        const yr = typeof y === 'object' ? y.tahun : y;
+        const st = (typeof y === 'object' && y.status && y.status !== 'AKTIF') ? ` (${y.status})` : '';
+        return `<option value="${yr}">${yr}${st}</option>`;
+      }).join('');
+      if (prevVal && Array.from(sel.options).some(o => o.value === prevVal)) {
+        sel.value = prevVal;
+      } else if (sel.options.length > 0) {
+        sel.value = sel.options[sel.options.length - 1].value;
+      }
+    }
+
+    async function loadAvailableYears(preferredYear = null) {
+      if (!sessionToken) return;
+      try {
+        const res = await callBackend('getAvailableYears', { token: sessionToken });
+        if (res && res.success && res.data && Array.isArray(res.data.years) && res.data.years.length > 0) {
+          window._availableYears = res.data.years;
+          const targetGlobalYear = preferredYear
+            ? String(preferredYear)
+            : (document.getElementById('globalYearSelect')?.value || String(res.data.defaultYear));
+          const hasTarget = res.data.years.some(y => String(y.tahun) === targetGlobalYear);
+          const finalGlobalYear = hasTarget ? targetGlobalYear : String(res.data.defaultYear);
+          populateYearSelectElement('globalYearSelect', res.data.years, finalGlobalYear);
+          populateYearSelectElement('exportYearSelect', res.data.years, finalGlobalYear);
+          return res.data;
+        }
+      } catch (e) {
+        console.warn('Gagal memuat tahun kegiatan dinamis:', e);
+      }
+      return null;
+    }
+
+    function isAdminRole(user) {
+      if (!user) return false;
+      const r = (user.role || '').toLowerCase();
+      const u = (user.username || '').toLowerCase();
+      return r.includes('admin') || u === 'admin';
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
       const today = new Date();
       document.getElementById('globalMonthSelect').value = String(today.getMonth() + 1);
-      document.getElementById('globalYearSelect').value = String(today.getFullYear());
+      const gySel = document.getElementById('globalYearSelect');
+      ensureSelectHasYearOption(gySel, today.getFullYear());
+      gySel.value = String(today.getFullYear());
       initPwaManager();
 
       const savedCollapse = localStorage.getItem('simpelkeb_sidebar_collapsed');
@@ -387,17 +484,21 @@ function applySidebarCollapseState() {
 
 function renderDynamicMenu(jenis) {
       // Sembunyikan semua menu dinamis terlebih dahulu
-      ['nav-dashboard', 'nav-kebersihan', 'nav-pelayanan', 'nav-keamanan', 'nav-dashboard-supervisor', 'nav-monitoring-admin', 'nav-shift-security', 'nav-inspeksi-mutu'].forEach(id => {
+      ['nav-dashboard', 'nav-kebersihan', 'nav-pelayanan', 'nav-keamanan', 'nav-dashboard-supervisor', 'nav-monitoring-admin', 'nav-shift-security', 'nav-tahun-kegiatan'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.classList.add('hidden');
       });
 
       if (isManagerRole(currentUser)) {
         // Tampilkan Menu Khusus Admin & Supervisor
-        ['nav-dashboard-supervisor', 'nav-rekap', 'nav-monitoring-admin', 'nav-shift-security', 'nav-inspeksi-mutu', 'nav-profil'].forEach(id => {
+        ['nav-dashboard-supervisor', 'nav-rekap', 'nav-monitoring-admin', 'nav-shift-security', 'nav-profil'].forEach(id => {
           const el = document.getElementById(id);
           if (el) el.classList.remove('hidden');
         });
+        if (isAdminRole(currentUser)) {
+          const elTahun = document.getElementById('nav-tahun-kegiatan');
+          if (elTahun) elTahun.classList.remove('hidden');
+        }
       } else {
         // Menu Staf Teknis (Kebersihan, Pelayanan, Keamanan) - 100% Persis Asli
         const j = (jenis || '').toUpperCase();
@@ -430,7 +531,7 @@ function navigateTo(viewName) {
       const navBtn = document.getElementById('nav-' + viewName);
       if (navBtn) navBtn.classList.add('active');
 
-      ['view-dashboard-supervisor','view-dashboard','view-monitoring-admin','view-monitoring','view-rekap','view-shift-security','view-profil','view-keamanan','view-inspeksi-mutu'].forEach(id => {
+      ['view-dashboard-supervisor','view-dashboard','view-monitoring-admin','view-monitoring','view-rekap','view-shift-security','view-profil','view-keamanan','view-tahun-kegiatan'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.classList.add('hidden');
       });
@@ -456,11 +557,15 @@ function navigateTo(viewName) {
         document.getElementById('topbarSubtitle').innerText = 'Matriks jadwal piket dan pertukaran shift satpam';
         document.getElementById('view-shift-security')?.classList.remove('hidden');
         loadJadwalPiketSecurityMatrix();
-      } else if (viewName === 'inspeksi-mutu') {
-        document.getElementById('topbarTitle').innerText   = 'Inspeksi Standar Mutu';
-        document.getElementById('topbarSubtitle').innerText = 'Audit evaluasi mutu layanan dan kepatuhan SOP';
-        document.getElementById('view-inspeksi-mutu')?.classList.remove('hidden');
-        loadInspeksiMutuData('SEMUA', true);
+      } else if (viewName === 'tahun-kegiatan') {
+        if (!isAdminRole(currentUser)) {
+          showToast('Akses ditolak. Menu Tahun Kegiatan khusus untuk Admin.', 'error');
+          return;
+        }
+        document.getElementById('topbarTitle').innerText   = 'Tahun Kegiatan';
+        document.getElementById('topbarSubtitle').innerText = 'Pengelolaan tahun dinamis dan replikasi konfigurasi';
+        document.getElementById('view-tahun-kegiatan')?.classList.remove('hidden');
+        loadTahunKegiatanOverview();
       } else if (viewName === 'dashboard') {
         document.getElementById('topbarTitle').innerText   = 'Dashboard Ringkasan';
         document.getElementById('topbarSubtitle').innerText = 'Ringkasan data checklist aktif';
@@ -515,8 +620,6 @@ function onGlobalDateChange() {
         loadIntegratedMonitoringData();
       } else if (activeView === 'shift-security') {
         loadJadwalPiketSecurityMatrix();
-      } else if (activeView === 'inspeksi-mutu') {
-        loadInspeksiMutuData('SEMUA', true);
       } else if (activeView === 'dashboard') {
         loadDashboardData();
       } else if (activeView === 'kebersihan' || activeView === 'pelayanan') {
@@ -545,8 +648,6 @@ function refreshCurrentPage() {
         loadIntegratedMonitoringData(true);
       } else if (activeView === 'shift-security') {
         loadJadwalPiketSecurityMatrix(true);
-      } else if (activeView === 'inspeksi-mutu') {
-        loadInspeksiMutuData(typeof inspCurrentUnitFilter !== 'undefined' ? inspCurrentUnitFilter : 'SEMUA', true);
       } else if (activeView === 'dashboard') {
         loadDashboardData();
       } else if (activeView === 'kebersihan' || activeView === 'pelayanan') {
@@ -564,41 +665,117 @@ function refreshCurrentPage() {
         }
       } else if (activeView === 'profil') {
         initProfilView();
+      } else if (activeView === 'tahun-kegiatan') {
+        if (typeof loadTahunKegiatanOverview === 'function') loadTahunKegiatanOverview(true);
       }
     }
 
 let _toastTimerId = null;
+let _confirmDialogResolver = null;
+
+function showConfirmDialog(options) {
+      const opts = (typeof options === 'string') ? { message: options } : (options || {});
+      const modal = document.getElementById('modalAppConfirm');
+      if (!modal) {
+        return Promise.resolve(false);
+      }
+
+      const variant = opts.variant || 'danger'; // 'danger' | 'primary' | 'warning'
+      const titleEl = document.getElementById('appConfirmTitle');
+      const msgEl = document.getElementById('appConfirmMessage');
+      const noteEl = document.getElementById('appConfirmNote');
+      const iconWrap = document.getElementById('appConfirmIconWrap');
+      const iconEl = document.getElementById('appConfirmIcon');
+      const okBtn = document.getElementById('appConfirmOkBtn');
+      const cancelBtn = document.getElementById('appConfirmCancelBtn');
+
+      if (titleEl) titleEl.innerText = opts.title || 'Konfirmasi Tindakan';
+      if (msgEl) msgEl.innerText = opts.message || '';
+      if (noteEl) {
+        if (opts.note) {
+          noteEl.innerText = opts.note;
+          noteEl.classList.remove('hidden');
+        } else {
+          noteEl.innerText = '';
+          noteEl.classList.add('hidden');
+        }
+      }
+      if (cancelBtn) cancelBtn.innerText = opts.cancelText || 'Batal';
+      if (okBtn) okBtn.innerText = opts.confirmText || 'Ya, Lanjutkan';
+
+      if (variant === 'primary') {
+        if (iconWrap) iconWrap.className = 'w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center flex-shrink-0 text-base';
+        if (iconEl) iconEl.className = 'fa-solid fa-circle-question';
+        if (okBtn) okBtn.className = 'px-4 py-2 rounded-xl bg-blue-800 hover:bg-blue-900 text-white text-xs font-semibold transition cursor-pointer';
+      } else if (variant === 'warning') {
+        if (iconWrap) iconWrap.className = 'w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center flex-shrink-0 text-base';
+        if (iconEl) iconEl.className = 'fa-solid fa-circle-exclamation';
+        if (okBtn) okBtn.className = 'px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition cursor-pointer';
+      } else {
+        if (iconWrap) iconWrap.className = 'w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center flex-shrink-0 text-base';
+        if (iconEl) iconEl.className = 'fa-solid fa-triangle-exclamation';
+        if (okBtn) okBtn.className = 'px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition cursor-pointer';
+      }
+
+      if (_confirmDialogResolver) {
+        const prev = _confirmDialogResolver;
+        _confirmDialogResolver = null;
+        prev(false);
+      }
+
+      modal.classList.remove('hidden');
+      return new Promise((resolve) => {
+        _confirmDialogResolver = resolve;
+      });
+    }
+
+function resolveConfirmDialog(result) {
+      const modal = document.getElementById('modalAppConfirm');
+      if (modal) modal.classList.add('hidden');
+      if (_confirmDialogResolver) {
+        const fn = _confirmDialogResolver;
+        _confirmDialogResolver = null;
+        fn(Boolean(result));
+      }
+    }
 
 function showToast(message, type = 'info') {
       const toast = document.getElementById('toastNotification');
+      const toastCard = document.getElementById('toastCard');
       const toastMsg = document.getElementById('toastMessage');
       const toastIcon = document.getElementById('toastIcon');
+      if (!toast || !toastMsg || !toastIcon) return;
 
       toastMsg.innerText = message;
 
       if (type === 'success') {
-        toastIcon.className = "w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-white bg-emerald-600";
+        if (toastCard) toastCard.className = 'flex items-start p-3.5 rounded-xl shadow-lg border border-slate-200 border-l-4 border-l-emerald-600 bg-white text-slate-800 gap-3';
+        toastIcon.className = 'w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 text-emerald-700 bg-emerald-50 text-sm';
         toastIcon.innerHTML = '<i class="fa-solid fa-check"></i>';
       } else if (type === 'error') {
-        toastIcon.className = "w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-white bg-rose-600";
+        if (toastCard) toastCard.className = 'flex items-start p-3.5 rounded-xl shadow-lg border border-slate-200 border-l-4 border-l-rose-600 bg-white text-slate-800 gap-3';
+        toastIcon.className = 'w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 text-rose-700 bg-rose-50 text-sm';
         toastIcon.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i>';
       } else if (type === 'warning') {
-        toastIcon.className = "w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-white bg-amber-500";
+        if (toastCard) toastCard.className = 'flex items-start p-3.5 rounded-xl shadow-lg border border-slate-200 border-l-4 border-l-amber-500 bg-white text-slate-800 gap-3';
+        toastIcon.className = 'w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 text-amber-700 bg-amber-50 text-sm';
         toastIcon.innerHTML = '<i class="fa-solid fa-circle-exclamation"></i>';
       } else {
-        toastIcon.className = "w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-white bg-blue-600";
+        if (toastCard) toastCard.className = 'flex items-start p-3.5 rounded-xl shadow-lg border border-slate-200 border-l-4 border-l-blue-600 bg-white text-slate-800 gap-3';
+        toastIcon.className = 'w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 text-blue-700 bg-blue-50 text-sm';
         toastIcon.innerHTML = '<i class="fa-solid fa-info"></i>';
       }
 
-      toast.classList.remove('translate-x-full');
+      toast.classList.remove('translate-x-[120%]', 'opacity-0', 'pointer-events-none');
       if (_toastTimerId) clearTimeout(_toastTimerId);
       _toastTimerId = setTimeout(() => {
         closeToast();
-      }, 3500);
+      }, 3600);
     }
 
 function closeToast() {
-      document.getElementById('toastNotification').classList.add('translate-x-full');
+      const toast = document.getElementById('toastNotification');
+      if (toast) toast.classList.add('translate-x-[120%]', 'opacity-0', 'pointer-events-none');
     }
 
 function showLoader(show) {

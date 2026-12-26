@@ -5,11 +5,10 @@
  * ========================================================================
  */
 
-const CACHE_NAME = 'simpelku-pwa-v3.4';
+const CACHE_NAME = 'simpelku-pwa-v3.5';
 const STATIC_ASSETS = [
   './',
   'manifest.json',
-  'img/logo_simpelku.png',
   'img/icon-192.png',
   'img/icon-512.png',
   'img/icon-maskable.png',

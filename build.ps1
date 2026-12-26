@@ -8,6 +8,7 @@ $backendFiles = @(
     "config/Config.gs",
     "utils/Utils.gs",
     "backend/Database.gs",
+    "backend/TahunKegiatan.gs",
     "backend/Auth.gs",
     "backend/BuktiDukung.gs",
     "backend/InspeksiMutu.gs",
@@ -26,7 +27,7 @@ $viewFiles = @(
     "pages/supervisor_dashboard.html",
     "pages/supervisor_monitoring.html",
     "pages/supervisor_shift.html",
-    "pages/supervisor_inspeksi.html",
+    "pages/admin_tahun.html",
     "pages/staff_dashboard.html",
     "pages/staff_monitoring.html",
     "pages/staff_rekap.html",
@@ -45,7 +46,7 @@ $jsFiles = @(
     "js/supervisor_dashboard.js",
     "js/supervisor_monitoring.js",
     "js/supervisor_shift.js",
-    "js/supervisor_inspeksi.js"
+    "js/admin_tahun.js"
 )
 
 Write-Host "[1/2] Building code.gs..."
@@ -167,7 +168,7 @@ $doc += "      <!-- Header Navbar -->"
 $doc += $headerHtml
 $doc += ""
 $doc += "      <!-- Main Content Pages -->"
-$doc += "      <main class=`"flex-1 p-4 md:p-6 lg:p-8 overflow-y-auto space-y-6`">"
+$doc += "      <main class=`"flex-1 p-4 md:p-6 lg:p-8 overflow-y-auto space-y-6 w-full max-w-[1440px] mx-auto`">"
 $doc += $combinedViews
 $doc += "      </main>"
 $doc += "    </div>"

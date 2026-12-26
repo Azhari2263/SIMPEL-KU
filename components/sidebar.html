@@ -7,11 +7,11 @@
 <aside id="appSidebar" class="fixed inset-y-0 left-0 z-40 w-64 bg-white border-r border-slate-200 flex flex-col justify-between transform -translate-x-full md:translate-x-0 transition-all duration-300 ease-in-out overflow-hidden shadow-xs">
   <div>
     <!-- Header Sidebar: Logo & Tombol Toggle Rapi -->
-    <div class="h-16 flex items-center px-3.5 border-b border-slate-100 justify-between overflow-hidden bg-white">
+    <div class="h-16 flex items-center px-3.5 border-b border-slate-200/80 justify-between overflow-hidden bg-white">
       <div class="flex items-center space-x-3 overflow-hidden min-w-0">
         <!-- App Logo Badge Icon -->
-        <button onclick="toggleSidebarCollapse()" title="Klik untuk Ciutkan / Perluas Navigasi" class="w-10 h-10 rounded-xl app-logo-gradient app-logo-glow flex items-center justify-center text-white shadow-md shadow-blue-700/20 flex-shrink-0 transition-transform active:scale-95 mx-auto cursor-pointer">
-          <i id="sidebarHeaderLogoIcon" class="fa-solid fa-clipboard-check text-base text-white"></i>
+        <button onclick="toggleSidebarCollapse()" title="Klik untuk Ciutkan / Perluas Navigasi" class="w-9 h-9 rounded-xl app-logo-gradient flex items-center justify-center text-white flex-shrink-0 transition-transform active:scale-95 mx-auto cursor-pointer">
+          <i id="sidebarHeaderLogoIcon" class="fa-solid fa-clipboard-check text-sm text-white"></i>
         </button>
         <div class="sidebar-label transition-opacity duration-200 overflow-hidden">
           <div class="flex items-center gap-1.5">
@@ -32,7 +32,7 @@
     </div>
 
     <!-- Profil Singkat Sidebar -->
-    <div id="sidebarProfileBox" class="p-3 mx-2.5 my-3 bg-slate-50/90 rounded-2xl border border-slate-200/80 flex items-center space-x-3 overflow-hidden shadow-2xs">
+    <div id="sidebarProfileBox" class="p-3 mx-2.5 my-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center space-x-3 overflow-hidden">
       <div class="w-9 h-9 rounded-full bg-brand-100 text-brand-700 ring-2 ring-white flex items-center justify-center font-bold text-xs flex-shrink-0 mx-auto shadow-xs" id="sidebarAvatar">
         U
       </div>
@@ -60,9 +60,10 @@
         <i class="fa-solid fa-calendar-days w-5 text-center text-amber-500 flex-shrink-0"></i>
         <span class="sidebar-label transition-opacity duration-200 truncate">Shift Security</span>
       </button>
-      <button onclick="navigateTo('inspeksi-mutu')" id="nav-inspeksi-mutu" title="Inspeksi Mutu" class="nav-item w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-xs font-semibold hidden overflow-hidden cursor-pointer">
-        <i class="fa-solid fa-star-half-stroke w-5 text-center text-purple-500 flex-shrink-0"></i>
-        <span class="sidebar-label transition-opacity duration-200 truncate">Inspeksi Mutu</span>
+      <!-- Admin-Only Dynamic Year Management -->
+      <button onclick="navigateTo('tahun-kegiatan')" id="nav-tahun-kegiatan" title="Kelola Tahun Kegiatan" class="nav-item w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-xs font-semibold hidden overflow-hidden cursor-pointer">
+        <i class="fa-solid fa-calendar-plus w-5 text-center text-cyan-600 flex-shrink-0"></i>
+        <span class="sidebar-label transition-opacity duration-200 truncate">Tahun Kegiatan</span>
       </button>
       <!-- Staff Nav Items -->
       <button onclick="navigateTo('dashboard')" id="nav-dashboard" title="Dashboard" class="nav-item w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-xs font-semibold active overflow-hidden cursor-pointer">
@@ -94,7 +95,7 @@
 
   <div class="p-2.5 border-t border-slate-100 overflow-hidden bg-slate-50/50 space-y-2">
     <!-- Tombol Pasang Aplikasi PWA Mobile/Desktop -->
-    <button onclick="showPwaInstallPrompt()" id="sidebarInstallBtn" title="Pasang Aplikasi SIMPEL-KU di Perangkat" class="hidden w-full flex items-center justify-center space-x-3 px-3 py-2.5 bg-gradient-to-r from-blue-50 to-indigo-50 hover:from-blue-100 hover:to-indigo-100 text-blue-700 rounded-xl text-xs font-bold transition-all duration-200 border border-blue-200/80 overflow-hidden cursor-pointer shadow-2xs">
+    <button onclick="showPwaInstallPrompt()" id="sidebarInstallBtn" title="Pasang Aplikasi SIMPEL-KU di Perangkat" class="hidden w-full flex items-center justify-center space-x-3 px-3 py-2.5 bg-blue-50 hover:bg-blue-100 text-blue-800 rounded-xl text-xs font-semibold transition-colors border border-blue-200 overflow-hidden cursor-pointer">
       <i class="fa-solid fa-cloud-arrow-down flex-shrink-0 w-5 text-center text-blue-600"></i>
       <span class="sidebar-label transition-opacity duration-200 truncate">Pasang Aplikasi</span>
     </button>

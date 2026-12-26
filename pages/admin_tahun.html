@@ -1,0 +1,556 @@
+<!-- ==============================================================
+     SIMPEL-KU - PAGE: admin_tahun.html (Khusus Admin)
+     Pengelolaan Tahun Kegiatan Dinamis & Replikasi Konfigurasi
+     ============================================================== -->
+<section id="view-tahun-kegiatan" class="space-y-6 hidden">
+  <!-- Hero Header -->
+  <div class="rounded-2xl p-5 sm:p-6 bg-blue-900 text-white border border-blue-800/60 shadow-xs">
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+      <div>
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[10px] font-semibold bg-white/15 text-white mb-2 border border-white/20 uppercase tracking-wider">
+          <i class="fa-solid fa-shield-halved text-blue-200"></i> Khusus Administrator
+        </span>
+        <h2 class="text-lg sm:text-xl font-bold tracking-tight">Manajemen Tahun Kegiatan</h2>
+        <p class="text-xs sm:text-sm text-blue-100 mt-0.5">Siapkan tahun 2027, 2028, dan seterusnya secara dinamis tanpa mengubah kode atau mengganggu data tahun sebelumnya.</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button onclick="openHariLiburModal()" class="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs rounded-xl transition-colors flex items-center gap-2 cursor-pointer">
+          <i class="fa-solid fa-calendar-xmark text-xs"></i>
+          <span>Hari Libur Nasional</span>
+        </button>
+        <button onclick="openCreateTahunModal()" class="px-3.5 py-2 bg-white text-blue-900 hover:bg-slate-50 font-semibold text-xs rounded-xl transition-colors flex items-center gap-2 cursor-pointer">
+          <i class="fa-solid fa-plus text-xs"></i>
+          <span>Siapkan Tahun Baru</span>
+        </button>
+        <button onclick="loadTahunKegiatanOverview(true)" class="px-3.5 py-2 bg-white/15 hover:bg-white/25 text-white font-semibold text-xs rounded-xl border border-white/25 transition-colors flex items-center gap-2 cursor-pointer">
+          <i class="fa-solid fa-arrows-rotate text-xs"></i>
+          <span>Muat Ulang</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Info Banner Isolasi Data -->
+  <div class="bg-blue-50/80 border border-blue-200 rounded-2xl p-4 flex items-start gap-3 text-xs text-blue-900">
+    <div class="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center flex-shrink-0 text-sm">
+      <i class="fa-solid fa-layer-group"></i>
+    </div>
+    <div class="space-y-1 leading-relaxed">
+      <p class="font-bold">Pemisahan Data Antar-Tahun Otomatis</p>
+      <p class="text-[11px] text-blue-800/90">
+        Setiap tahun baru disimpan pada tab sheet terpisah (contoh: <code>NamaPegawai_2027</code> dan <code>JadwalPiketSecurity_2027</code>). Data historis tahun <strong>2026</strong> tetap utuh tanpa perubahan. Gunakan status <strong>PERSIAPAN</strong> saat menyusun tahun baru (hanya Admin yang dapat mengakses), lalu ubah ke <strong>AKTIF</strong> saat siap digunakan seluruh petugas.
+      </p>
+    </div>
+  </div>
+
+  <!-- Grid Kartu Daftar Tahun Kegiatan -->
+  <div id="tahunKegiatanCardsContainer" class="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
+    <div class="col-span-full bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs text-slate-400">
+      Memuat daftar tahun kegiatan...
+    </div>
+  </div>
+
+  <!-- Legend Status -->
+  <div class="bg-white rounded-2xl border border-slate-200/80 p-4 flex flex-wrap items-center gap-4 text-[11px] text-slate-600">
+    <span class="font-bold text-slate-800">Keterangan Status:</span>
+    <span class="inline-flex items-center gap-1.5">
+      <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px]">AKTIF</span>
+      <span>Operasional penuh oleh semua peran sesuai hak akses.</span>
+    </span>
+    <span class="inline-flex items-center gap-1.5">
+      <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[10px]">PERSIAPAN</span>
+      <span>Hanya terlihat & dapat disiapkan oleh Admin.</span>
+    </span>
+    <span class="inline-flex items-center gap-1.5">
+      <span class="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 font-bold text-[10px]">ARSIP</span>
+      <span>Hanya baca (read-only) untuk melindungi data historis.</span>
+    </span>
+  </div>
+</section>
+
+<!-- Modal: Siapkan / Replikasi Tahun Baru -->
+<div id="modalCreateTahun" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4">
+  <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs" onclick="closeModal('modalCreateTahun')"></div>
+  <div class="relative z-10 w-full max-w-2xl bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden max-h-[90vh] flex flex-col">
+    <div class="px-5 sm:px-6 py-4 bg-blue-900 text-white flex items-center justify-between flex-shrink-0">
+      <div class="flex items-center gap-2.5">
+        <div class="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center text-sm">
+          <i class="fa-solid fa-calendar-plus"></i>
+        </div>
+        <div>
+          <h3 class="text-sm font-bold">Siapkan & Replikasi Tahun Kegiatan Baru</h3>
+          <p class="text-[11px] text-cyan-100">Salin struktur kegiatan tahun sebelumnya sebagai dasar tahun baru</p>
+        </div>
+      </div>
+      <button type="button" onclick="closeModal('modalCreateTahun')" class="text-white/80 hover:text-white p-1.5 cursor-pointer">
+        <i class="fa-solid fa-xmark text-lg"></i>
+      </button>
+    </div>
+
+    <form id="formCreateTahun" onsubmit="submitCreateTahunKegiatan(event)" class="p-6 overflow-y-auto space-y-4 text-xs flex-1">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Tahun Target Baru <span class="text-rose-500">*</span></label>
+          <input type="number" id="newTahunTarget" min="2027" max="2100" required placeholder="Contoh: 2027"
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500 text-slate-800 font-bold">
+          <p class="text-[10px] text-slate-400 mt-1">Masukkan tahun 2027, 2028, atau tahun berikutnya.</p>
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Salin Struktur Dari Tahun <span class="text-rose-500">*</span></label>
+          <select id="newTahunSource" required
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500 text-slate-800 font-bold">
+          </select>
+          <p class="text-[10px] text-slate-400 mt-1">Daftar ruangan & kegiatan akan disalin dari tahun ini.</p>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Bulan Mulai</label>
+          <select id="newTahunBulanMulai" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-800 font-medium">
+            <option value="1">Januari</option><option value="2">Februari</option><option value="3">Maret</option>
+            <option value="4">April</option><option value="5">Mei</option><option value="6">Juni</option>
+            <option value="7">Juli</option><option value="8">Agustus</option><option value="9">September</option>
+            <option value="10">Oktober</option><option value="11">November</option><option value="12">Desember</option>
+          </select>
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Bulan Selesai</label>
+          <select id="newTahunBulanSelesai" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-800 font-medium">
+            <option value="1">Januari</option><option value="2">Februari</option><option value="3">Maret</option>
+            <option value="4">April</option><option value="5">Mei</option><option value="6">Juni</option>
+            <option value="7">Juli</option><option value="8">Agustus</option><option value="9">September</option>
+            <option value="10">Oktober</option><option value="11">November</option><option value="12" selected>Desember</option>
+          </select>
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Status Awal</label>
+          <select id="newTahunStatus" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-800 font-bold">
+            <option value="PERSIAPAN" selected>PERSIAPAN (Draft Admin)</option>
+            <option value="AKTIF">AKTIF (Langsung Dibuka)</option>
+          </select>
+        </div>
+      </div>
+
+      <div>
+        <label class="block font-bold text-slate-700 mb-1">Keterangan / Catatan</label>
+        <input type="text" id="newTahunKeterangan" placeholder="Contoh: Persiapan kegiatan tahun 2027 dari template 2026"
+          class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-cyan-500 text-slate-800 font-medium">
+      </div>
+
+      <!-- Opsi Replikasi -->
+      <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-3">
+        <p class="font-bold text-slate-800">Komponen yang Disiapkan:</p>
+
+        <label class="flex items-start gap-2.5 cursor-pointer">
+          <input type="checkbox" id="chkCloneEmpSheets" checked onchange="toggleEmployeePickerVisibility()" class="mt-0.5 rounded text-cyan-600 focus:ring-cyan-500">
+          <div>
+            <span class="font-bold text-slate-800 block">Salin Struktur Checklist Pegawai (Kebersihan & Pelayanan)</span>
+            <span class="text-[11px] text-slate-500">Membuat sheet baru per pegawai dengan kalender tanggal & hari akurat (termasuk tahun kabisat seperti 2028). Seluruh centang dimulai kosong (FALSE).</span>
+          </div>
+        </label>
+
+        <div id="createTahunEmpPickerWrap" class="pl-6 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-[11px] font-semibold text-slate-600">Pilih Pegawai (biarkan semua tercentang untuk replikasi penuh):</span>
+            <div class="flex items-center gap-3">
+              <button type="button" onclick="openInlineEmployeeForm()" class="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 hover:underline flex items-center gap-1 cursor-pointer">
+                <i class="fa-solid fa-user-plus text-[10px]"></i> Tambah Pegawai
+              </button>
+              <button type="button" onclick="toggleAllCreateTahunEmps()" class="text-[11px] font-bold text-cyan-700 hover:underline cursor-pointer">Pilih / Hapus Semua</button>
+            </div>
+          </div>
+
+          <!-- Panel Tambah / Edit Pegawai Dinamis (Tersimpan di sheet Users) -->
+          <div id="inlineEmpFormBox" class="hidden p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5 text-[11px]">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-emerald-900" id="inlineEmpFormTitle">Tambah Pegawai Baru</span>
+              <button type="button" onclick="closeInlineEmployeeForm()" class="text-slate-400 hover:text-slate-600 cursor-pointer"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <input type="hidden" id="inlineEmpOriginalUsername">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-0.5">Nama Pegawai <span class="text-rose-500">*</span></label>
+                <input type="text" id="inlineEmpNama" placeholder="Contoh: Budi Santoso" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800">
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-0.5">Unit Kerja</label>
+                <select id="inlineEmpUnit" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 font-semibold">
+                  <option value="Kebersihan">Kebersihan</option>
+                  <option value="Pelayanan">Pelayanan</option>
+                  <option value="Keamanan">Keamanan</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-0.5">Username (opsional)</label>
+                <input type="text" id="inlineEmpUsername" placeholder="Otomatis dari nama jika kosong" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800">
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-0.5">NIP / ID Pegawai (opsional)</label>
+                <input type="text" id="inlineEmpNip" placeholder="Contoh: PJLP-KB-006" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800">
+              </div>
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-600 mb-0.5">Password Login <span id="inlineEmpPassHint" class="font-normal text-slate-400">(opsional, default: username123)</span></label>
+              <input type="text" id="inlineEmpPassword" placeholder="Kosongkan untuk default / tidak diubah" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800">
+            </div>
+            <div class="flex items-center justify-end gap-2 pt-1">
+              <button type="button" onclick="closeInlineEmployeeForm()" class="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 font-bold cursor-pointer">Batal</button>
+              <button type="button" id="btnSaveInlineEmp" onclick="submitInlineEmployeeForm()" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer">Simpan Pegawai</button>
+            </div>
+          </div>
+
+          <div id="createTahunEmpChecklist" class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto p-2 bg-white rounded-xl border border-slate-200">
+            <!-- Dinamis diisi JS -->
+          </div>
+        </div>
+
+        <div class="pt-2 border-t border-slate-200/80 space-y-2">
+          <label class="flex items-start gap-2.5 cursor-pointer">
+            <input type="checkbox" id="chkCloneSecurity" checked onchange="toggleSecurityModeVisibility()" class="mt-0.5 rounded text-cyan-600 focus:ring-cyan-500">
+            <div>
+              <span class="font-bold text-slate-800 block">Buat Jadwal Piket Security Tahun Baru</span>
+              <span class="text-[11px] text-slate-500">Membuat tab <code>JadwalPiketSecurity_[Tahun]</code> terpisah untuk petugas keamanan.</span>
+            </div>
+          </label>
+          <div id="createTahunSecModeWrap" class="pl-6 flex flex-wrap gap-3">
+            <label class="flex items-center gap-1.5 cursor-pointer text-[11px]">
+              <input type="radio" name="securityInitMode" value="EMPTY" checked class="text-cyan-600">
+              <span>Kosongkan jadwal (semua <strong>O / Libur</strong>)</span>
+            </label>
+            <label class="flex items-center gap-1.5 cursor-pointer text-[11px]">
+              <input type="radio" name="securityInitMode" value="COPY_PATTERN" class="text-cyan-600">
+              <span>Salin pola shift dari tahun sumber</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-start gap-2">
+        <i class="fa-solid fa-shield-check text-amber-600 mt-0.5"></i>
+        <span><strong>Jaminan Keamanan:</strong> Data tahun 2026 dan tahun sumber lainnya tidak akan diubah atau dihapus. Sheet tahun target yang sudah ada tidak akan ditimpa.</span>
+      </div>
+
+      <div class="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+        <button type="button" onclick="closeModal('modalCreateTahun')" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer">Batal</button>
+        <button type="submit" id="btnSubmitCreateTahun" class="px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white font-bold shadow-md flex items-center gap-2 cursor-pointer">
+          <i class="fa-solid fa-copy"></i>
+          <span>Buat & Replikasi Tahun Baru</span>
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Edit Status & Periode Tahun -->
+<div id="modalEditTahunConfig" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4">
+  <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs" onclick="closeModal('modalEditTahunConfig')"></div>
+  <div class="relative z-10 w-full max-w-md bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+    <div class="px-5 sm:px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+      <div>
+        <h3 class="text-sm font-bold" id="editTahunConfigTitle">Pengaturan Tahun</h3>
+        <p class="text-[11px] text-slate-300">Ubah status akses & periode bulan aktif</p>
+      </div>
+      <button type="button" onclick="closeModal('modalEditTahunConfig')" class="text-white/80 hover:text-white p-1 cursor-pointer">
+        <i class="fa-solid fa-xmark text-lg"></i>
+      </button>
+    </div>
+
+    <form id="formEditTahunConfig" onsubmit="submitEditTahunConfig(event)" class="p-6 space-y-4 text-xs">
+      <input type="hidden" id="editTahunConfigYear">
+      <div>
+        <label class="block font-bold text-slate-700 mb-1">Status Tahun Kegiatan</label>
+        <select id="editTahunConfigStatus" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-800">
+          <option value="PERSIAPAN">PERSIAPAN (Hanya Admin)</option>
+          <option value="AKTIF">AKTIF (Dibuka untuk Semua Pengguna)</option>
+          <option value="ARSIP">ARSIP (Hanya Baca / Terkunci)</option>
+        </select>
+      </div>
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Bulan Mulai</label>
+          <select id="editTahunConfigBulanMulai" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-800 font-medium">
+            <option value="1">Januari</option><option value="2">Februari</option><option value="3">Maret</option>
+            <option value="4">April</option><option value="5">Mei</option><option value="6">Juni</option>
+            <option value="7">Juli</option><option value="8">Agustus</option><option value="9">September</option>
+            <option value="10">Oktober</option><option value="11">November</option><option value="12">Desember</option>
+          </select>
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Bulan Selesai</label>
+          <select id="editTahunConfigBulanSelesai" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-800 font-medium">
+            <option value="1">Januari</option><option value="2">Februari</option><option value="3">Maret</option>
+            <option value="4">April</option><option value="5">Mei</option><option value="6">Juni</option>
+            <option value="7">Juli</option><option value="8">Agustus</option><option value="9">September</option>
+            <option value="10">Oktober</option><option value="11">November</option><option value="12">Desember</option>
+          </select>
+        </div>
+      </div>
+      <div>
+        <label class="block font-bold text-slate-700 mb-1">Keterangan</label>
+        <input type="text" id="editTahunConfigKeterangan" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-800">
+      </div>
+      <div class="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+        <button type="button" onclick="closeModal('modalEditTahunConfig')" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer">Batal</button>
+        <button type="submit" id="btnSubmitEditTahunConfig" class="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-sm cursor-pointer">Simpan Pengaturan</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Sesuaikan Struktur Ruangan & Kegiatan per Tahun -->
+<div id="modalEditYearTemplate" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4">
+  <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs" onclick="closeModal('modalEditYearTemplate')"></div>
+  <div class="relative z-10 w-full max-w-3xl bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden max-h-[90vh] flex flex-col">
+    <div class="px-5 sm:px-6 py-4 bg-blue-900 text-white flex items-center justify-between flex-shrink-0">
+      <div>
+        <h3 class="text-sm font-bold" id="templateModalTitle">Sesuaikan Kegiatan Tahun</h3>
+        <p class="text-[11px] text-indigo-100" id="templateModalSubtitle">Tambah, ubah, atau hapus ruangan dan item kegiatan untuk tahun ini</p>
+      </div>
+      <button type="button" onclick="closeModal('modalEditYearTemplate')" class="text-white/80 hover:text-white p-1 cursor-pointer">
+        <i class="fa-solid fa-xmark text-lg"></i>
+      </button>
+    </div>
+
+    <div class="p-6 overflow-y-auto space-y-4 text-xs flex-1">
+      <div class="flex flex-col sm:flex-row sm:items-end gap-3">
+        <div class="flex-1">
+          <label class="block font-bold text-slate-700 mb-1">Pilih Pegawai</label>
+          <select id="templateEmpSelect" onchange="onTemplateEmployeeChange()" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-800"></select>
+        </div>
+        <div class="flex items-center gap-2">
+          <span id="templateSheetBadge" class="px-3 py-2 rounded-xl bg-slate-100 text-slate-700 font-mono text-[11px] border border-slate-200">-</span>
+          <button type="button" id="btnAddTemplateRoom" onclick="addTemplateRoomGroup()" class="px-3.5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer">
+            <i class="fa-solid fa-folder-plus"></i><span>Tambah Ruangan</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="templateReadOnlyBanner" class="hidden p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px]">
+        <i class="fa-solid fa-lock mr-1 text-amber-600"></i>
+        Struktur kegiatan untuk tahun ini bersifat <strong>hanya baca</strong> (tahun dasar 2026 atau berstatus ARSIP) untuk menjaga integritas data historis.
+      </div>
+
+      <div id="templateGroupsContainer" class="space-y-3">
+        <div class="py-8 text-center text-slate-400">Pilih pegawai untuk memuat daftar ruangan & kegiatan.</div>
+      </div>
+    </div>
+
+    <div class="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between flex-shrink-0">
+      <span class="text-[11px] text-slate-500">Perubahan menyimpan ke tab sheet tahun target dan mempertahankan centang yang cocok.</span>
+      <div class="flex items-center gap-2">
+        <button type="button" onclick="closeModal('modalEditYearTemplate')" class="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold cursor-pointer">Tutup</button>
+        <button type="button" id="btnSaveYearTemplate" onclick="submitSaveYearTemplate()" class="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold shadow-sm flex items-center gap-1.5 cursor-pointer">
+          <i class="fa-solid fa-floppy-disk"></i><span>Simpan Struktur Kegiatan</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+
+<!-- Modal: Kelola Hari Libur Nasional & Cuti Bersama (Dinamis Lintas Tahun) -->
+<div id="modalHariLibur" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4">
+  <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs" onclick="closeModal('modalHariLibur')"></div>
+  <div class="relative z-10 w-full max-w-3xl bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden max-h-[90vh] flex flex-col">
+    <div class="px-5 sm:px-6 py-4 bg-rose-700 text-white flex items-center justify-between flex-shrink-0">
+      <div>
+        <h3 class="text-sm font-bold flex items-center gap-2">
+          <i class="fa-solid fa-calendar-xmark"></i>
+          <span>Kelola Hari Libur Nasional & Cuti Bersama</span>
+        </h3>
+        <p class="text-[11px] text-rose-100">Berlaku dinamis untuk tahun 2027, 2028, dan tahun-tahun berikutnya tanpa mengubah kode</p>
+      </div>
+      <button type="button" onclick="closeModal('modalHariLibur')" class="text-white/80 hover:text-white p-1 cursor-pointer">
+        <i class="fa-solid fa-xmark text-lg"></i>
+      </button>
+    </div>
+
+    <div class="p-5 overflow-y-auto space-y-4 text-xs flex-1">
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
+        <div class="flex items-end gap-2">
+          <div>
+            <label class="block text-[10px] font-bold text-slate-600 mb-1">Tahun</label>
+            <input type="number" id="holidayYearInput" min="2020" max="2100" value="2027" onchange="loadHariLiburModalData()"
+              class="w-28 px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold text-slate-800">
+          </div>
+          <button type="button" onclick="loadHariLiburModalData()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold cursor-pointer">
+            Tampilkan
+          </button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <span id="holidaySummaryBadge" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-[11px] font-bold text-slate-700">0 tanggal</span>
+          <button type="button" id="btnSeedHoliday2027" onclick="runSeedHariLibur2027()" class="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] cursor-pointer">
+            <i class="fa-solid fa-cloud-arrow-down mr-1"></i> Muat Daftar Resmi 2027
+          </button>
+        </div>
+      </div>
+
+      <!-- Form Tambah / Ubah Hari Libur -->
+      <form id="formAddHariLibur" onsubmit="submitHariLiburItem(event)" class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 p-3.5 rounded-2xl bg-rose-50/50 border border-rose-200/80 items-end">
+        <div class="sm:col-span-3">
+          <label class="block text-[10px] font-bold text-slate-600 mb-1">Tanggal</label>
+          <input type="date" id="holTanggalInput" required class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-medium">
+        </div>
+        <div class="sm:col-span-3">
+          <label class="block text-[10px] font-bold text-slate-600 mb-1">Jenis</label>
+          <select id="holJenisInput" class="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white font-semibold">
+            <option value="LIBUR_NASIONAL">Libur Nasional</option>
+            <option value="CUTI_BERSAMA">Cuti Bersama</option>
+          </select>
+        </div>
+        <div class="sm:col-span-4">
+          <label class="block text-[10px] font-bold text-slate-600 mb-1">Keterangan</label>
+          <input type="text" id="holKeteranganInput" required placeholder="Contoh: Tahun Baru 2028 Masehi" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white">
+        </div>
+        <div class="sm:col-span-2">
+          <button type="submit" class="w-full px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer">
+            Simpan
+          </button>
+        </div>
+      </form>
+
+      <!-- Tabel Daftar Hari Libur -->
+      <div class="rounded-2xl border border-slate-200 overflow-hidden">
+        <table class="w-full text-left text-xs">
+          <thead class="bg-slate-50 text-slate-500 text-[10px] uppercase font-bold border-b border-slate-200">
+            <tr>
+              <th class="py-2.5 px-3">Tanggal</th>
+              <th class="py-2.5 px-3">Jenis</th>
+              <th class="py-2.5 px-3">Keterangan</th>
+              <th class="py-2.5 px-3 text-right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody id="holidayTableBody" class="divide-y divide-slate-100">
+            <tr><td colspan="4" class="py-6 text-center text-slate-400">Memuat data hari libur...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between flex-shrink-0 text-[11px] text-slate-500">
+      <span>Hari libur otomatis menonaktifkan checklist Kebersihan & Pelayanan (Security tetap sesuai shift).</span>
+      <button type="button" onclick="closeModal('modalHariLibur')" class="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold cursor-pointer">Tutup</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Atur Jadwal Kebersihan & Pelayanan per Bulan (Khusus Admin) -->
+<div id="modalEditEmployeeSchedule" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4">
+  <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs" onclick="closeModal('modalEditEmployeeSchedule')"></div>
+  <div class="relative z-10 w-full max-w-5xl bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col">
+    <div class="px-5 sm:px-6 py-4 bg-teal-800 text-white flex items-center justify-between flex-shrink-0">
+      <div>
+        <h3 class="text-sm font-bold" id="empSchedModalTitle">Atur Jadwal Kebersihan & Pelayanan</h3>
+        <p class="text-[11px] text-teal-100">Klik kotak tanggal untuk mengubah status: <strong>Aktif</strong> (wajib) ↔ <strong>Libur</strong> (kosong) ↔ <strong>Selesai</strong> (✓)</p>
+      </div>
+      <button type="button" onclick="closeModal('modalEditEmployeeSchedule')" class="text-white/80 hover:text-white p-1 cursor-pointer">
+        <i class="fa-solid fa-xmark text-lg"></i>
+      </button>
+    </div>
+
+    <div class="p-5 overflow-y-auto space-y-4 text-xs flex-1">
+      <div class="flex flex-col md:flex-row md:items-end justify-between gap-3">
+        <div class="flex flex-wrap items-end gap-3">
+          <div>
+            <label class="block text-[10px] font-bold text-slate-600 mb-1">Pegawai (Kebersihan / Pelayanan)</label>
+            <select id="empSchedEmpSelect" onchange="fetchEmployeeScheduleGrid()" class="min-w-[220px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-800"></select>
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-slate-600 mb-1">Bulan</label>
+            <select id="empSchedMonthSelect" onchange="fetchEmployeeScheduleGrid()" class="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-800">
+              <option value="1">Januari</option><option value="2">Februari</option><option value="3">Maret</option>
+              <option value="4">April</option><option value="5">Mei</option><option value="6">Juni</option>
+              <option value="7">Juli</option><option value="8">Agustus</option><option value="9">September</option>
+              <option value="10">Oktober</option><option value="11">November</option><option value="12">Desember</option>
+            </select>
+          </div>
+          <span id="empSchedSheetBadge" class="px-3 py-2 rounded-xl bg-slate-100 border border-slate-200 font-mono text-[11px] text-slate-700">-</span>
+        </div>
+
+        <button type="button" id="btnEmpSchedAutoHolidays" onclick="applyWorkdaysAndHolidaysToGrid()" class="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] cursor-pointer">
+          <i class="fa-solid fa-wand-magic-sparkles mr-1"></i> Terapkan Hari Kerja & Libur Nasional
+        </button>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
+        <span class="inline-flex items-center gap-1.5"><span class="w-4 h-4 rounded bg-blue-100 border border-blue-400 inline-block"></span> Aktif (Wajib)</span>
+        <span class="inline-flex items-center gap-1.5"><span class="w-4 h-4 rounded bg-slate-100 border border-slate-300 inline-block"></span> Libur / Kosong</span>
+        <span class="inline-flex items-center gap-1.5"><span class="w-4 h-4 rounded bg-emerald-500 inline-block"></span> Selesai (✓)</span>
+        <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-rose-200 inline-block"></span> Libur Nasional</span>
+        <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-amber-200 inline-block"></span> Cuti Bersama</span>
+      </div>
+
+      <div id="empSchedReadOnlyBanner" class="hidden p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px]">
+        <i class="fa-solid fa-lock mr-1 text-amber-600"></i>
+        Jadwal tahun ini bersifat <strong>hanya baca</strong> (tahun dasar 2026 atau berstatus ARSIP).
+      </div>
+
+      <div id="empSchedGridContainer" class="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
+        <div class="py-10 text-center text-slate-400">Memuat jadwal pegawai...</div>
+      </div>
+    </div>
+
+    <div class="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between flex-shrink-0">
+      <span class="text-[11px] text-slate-500">Perubahan langsung tersimpan ke tab sheet pegawai dan otomatis tercermin di aplikasi.</span>
+      <div class="flex items-center gap-2">
+        <button type="button" onclick="closeModal('modalEditEmployeeSchedule')" class="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold cursor-pointer">Tutup</button>
+        <button type="button" id="btnSaveEmpSchedule" onclick="submitSaveEmployeeSchedule()" class="px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold shadow-sm cursor-pointer">
+          <i class="fa-solid fa-floppy-disk mr-1"></i> Simpan Jadwal
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+
+<!-- Modal: Konfirmasi Hapus Tahun Kegiatan (Khusus Admin, kecuali 2026) -->
+<div id="modalConfirmDeleteTahun" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4">
+  <div class="fixed inset-0 bg-slate-900/65 backdrop-blur-xs" onclick="closeModal('modalConfirmDeleteTahun')"></div>
+  <div class="relative z-10 w-full max-w-lg bg-white rounded-2xl shadow-xl border border-rose-200 overflow-hidden max-h-[90vh] flex flex-col">
+    <div class="px-5 sm:px-6 py-4 bg-rose-700 text-white flex items-center justify-between flex-shrink-0">
+      <div class="flex items-center gap-2.5">
+        <div class="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center text-sm">
+          <i class="fa-solid fa-triangle-exclamation"></i>
+        </div>
+        <div>
+          <h3 class="text-sm font-bold" id="delTahunModalTitle">Hapus Tahun Kegiatan</h3>
+          <p class="text-[11px] text-rose-100">Tindakan permanen — tidak dapat dibatalkan</p>
+        </div>
+      </div>
+      <button type="button" onclick="closeModal('modalConfirmDeleteTahun')" class="text-white/80 hover:text-white p-1 cursor-pointer">
+        <i class="fa-solid fa-xmark text-lg"></i>
+      </button>
+    </div>
+
+    <form id="formDeleteTahun" onsubmit="submitDeleteTahunKegiatan(event)" class="p-6 overflow-y-auto space-y-4 text-xs flex-1">
+      <input type="hidden" id="delTahunTargetValue">
+
+      <div class="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 space-y-1.5 leading-relaxed">
+        <p class="font-bold">Anda akan menghapus Tahun Kegiatan <span id="delTahunLabelText" class="underline">-</span> beserta seluruh lembar kerja (sheet) khusus tahun tersebut:</p>
+        <div id="delTahunSheetsList" class="flex flex-wrap gap-1.5 pt-1">
+          <!-- Diisi dinamis JS -->
+        </div>
+      </div>
+
+      <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-600 text-[11px] leading-relaxed">
+        <i class="fa-solid fa-shield-check text-emerald-600 mr-1"></i>
+        Sheet master (<code>Users</code>, <code>TahunKegiatan</code>, <code>HariLibur</code>, <code>ValidasiDanBuktiDukung</code>, <code>DokumenGenerated</code>, <code>InspeksiMutu</code>), data tahun awal <strong>2026</strong>, serta tahun kegiatan lainnya <strong>tidak akan terpengaruh</strong>.
+      </div>
+
+      <div>
+        <label class="block font-bold text-slate-700 mb-1">Ketik tahun <span id="delTahunConfirmHint" class="text-rose-600 font-mono">-</span> untuk mengonfirmasi penghapusan:</label>
+        <input type="text" id="delTahunConfirmInput" required autocomplete="off" placeholder="Contoh: 2027"
+          class="w-full px-3.5 py-2.5 rounded-xl border border-rose-300 bg-white focus:ring-2 focus:ring-rose-500 focus:border-rose-500 font-mono font-bold text-slate-900">
+      </div>
+
+      <div class="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+        <button type="button" onclick="closeModal('modalConfirmDeleteTahun')" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer">Batal</button>
+        <button type="submit" id="btnConfirmDeleteTahun" class="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold shadow-md flex items-center gap-1.5 cursor-pointer">
+          <i class="fa-solid fa-trash"></i>
+          <span>Hapus Permanen Tahun Ini</span>
+        </button>
+      </div>
+    </form>
+  </div>
+</div>

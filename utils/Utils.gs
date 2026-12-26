@@ -170,6 +170,16 @@ function calculateMatchScore(cellVal, user) {
 }
 
 /**
+ * Memeriksa apakah sesi memiliki hak akses Admin penuh (pengelolaan tahun kegiatan, konfigurasi sistem)
+ */
+function isAdminSession(session) {
+  if (!session) return false;
+  var r = String(session.role || '').toLowerCase();
+  var u = String(session.username || '').toLowerCase();
+  return r.indexOf('admin') >= 0 || u === 'admin';
+}
+
+/**
  * Memeriksa apakah sesi memiliki hak akses manajerial (Admin / Supervisor / Humas / Korlap)
  */
 function isManagerSession(session) {
@@ -214,19 +224,39 @@ function isManagementUser(u) {
 }
 
 /**
+ * Mengekstrak akhiran tahun 4-digit dari nama sheet (contoh: "YuniJuniarti_2027" -> 2027)
+ */
+function extractSheetYearSuffix(sheetName) {
+  if (!sheetName) return null;
+  var m = String(sheetName).trim().match(/(?:_|\s|-)(20\d{2})$/);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Menghapus akhiran tahun 4-digit dari nama sheet (contoh: "YuniJuniarti_2027" -> "YuniJuniarti")
+ */
+function getBaseSheetName(sheetName) {
+  if (!sheetName) return '';
+  return String(sheetName).trim().replace(/(?:_|\s|-)(20\d{2})$/, '').trim();
+}
+
+/**
  * Memeriksa apakah nama sheet merupakan sheet sistem (bukan sheet checklist personal pegawai)
  */
 function isSystemSheetName(sheetName) {
   if (!sheetName) return false;
-  var alpha = getAlphaOnly(sheetName);
-  var upper = String(sheetName).toUpperCase().trim();
+  var baseName = getBaseSheetName(sheetName);
+  var alpha = getAlphaOnly(baseName);
+  var upper = String(baseName).toUpperCase().trim();
   if (!alpha) return false;
   if (
     alpha === 'users' || alpha === 'user' || alpha === 'pengguna' || alpha === 'datausers' ||
     alpha === 'jadwalpiketsecurity' || alpha === 'jadwalpiket' || alpha === 'jadwalkeamanan' ||
     alpha === 'inspeksimutu' || alpha === 'loginspeksimutu' ||
     alpha === 'validasidanbuktidukung' || alpha === 'buktidukung' ||
-    alpha === 'dokumengenerated'
+    alpha === 'dokumengenerated' ||
+    alpha === 'tahunkegiatan' || alpha === 'konfigurasitahun' ||
+    alpha === 'harilibur' || alpha === 'hariliburnasional' || alpha === 'liburnasional'
   ) {
     return true;
   }

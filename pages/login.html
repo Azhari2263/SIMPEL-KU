@@ -1,82 +1,143 @@
 <!-- ==============================================================
      SIMPEL-KU - LOGIN PAGE
      ============================================================== -->
-<section id="loginPage" class="min-h-screen flex items-center justify-center p-4 sm:p-6 relative overflow-hidden bg-gradient-to-br from-slate-100 via-blue-50/50 to-indigo-50/40">
-  <!-- Ambient background glow elements -->
-  <div class="absolute -top-32 -left-32 w-96 h-96 bg-blue-500/10 rounded-full blur-3xl pointer-events-none"></div>
-  <div class="absolute -bottom-32 -right-32 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl pointer-events-none"></div>
-  <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-4xl h-96 bg-indigo-500/5 rounded-full blur-3xl pointer-events-none"></div>
+<section id="loginPage" class="min-h-screen min-h-[100dvh] flex items-center justify-center p-4 sm:p-6 lg:p-10 bg-[#eef2f6]">
+  <style>
+    @keyframes loginCardIn {
+      from { opacity: 0; transform: translateY(14px) scale(0.99); }
+      to   { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes loginLogoIn {
+      from { opacity: 0; transform: translateY(10px) scale(0.94); }
+      to   { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes loginLogoFloat {
+      0%, 100% { transform: translateY(0); }
+      50%      { transform: translateY(-4px); }
+    }
+    @keyframes loginItemFade {
+      from { opacity: 0; transform: translateY(8px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    .login-card-anim {
+      animation: loginCardIn 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .login-logo-anim {
+      animation: loginLogoIn 0.6s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both,
+                 loginLogoFloat 4.5s ease-in-out 0.8s infinite;
+    }
+    .login-fade-1 { animation: loginItemFade 0.45s ease 0.15s both; }
+    .login-fade-2 { animation: loginItemFade 0.45s ease 0.25s both; }
+    .login-fade-3 { animation: loginItemFade 0.45s ease 0.35s both; }
+    @media (prefers-reduced-motion: reduce) {
+      .login-card-anim, .login-logo-anim, .login-fade-1, .login-fade-2, .login-fade-3 {
+        animation: none !important;
+      }
+    }
+  </style>
 
-  <div class="w-full max-w-md relative z-10 my-auto">
-    <!-- Header: Logo & Branding -->
-    <div class="text-center mb-6">
-      <div class="flex items-center justify-center mb-3.5">
-        <!-- Logo Khusus SIMPEL-KU -->
-        <img src="img/logo_simpelku.png" alt="Logo SIMPEL-KU" class="h-20 sm:h-24 w-auto object-contain drop-shadow-md transition-transform hover:scale-105 duration-200">
-      </div>
+  <div class="login-card-anim w-full max-w-[440px] lg:max-w-[900px] bg-white rounded-2xl border border-slate-200 shadow-[0_12px_40px_-16px_rgba(15,41,82,0.16)] overflow-hidden grid grid-cols-1 lg:grid-cols-12 my-auto">
 
-      <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 border border-blue-200/70 text-[10px] font-bold text-blue-700 tracking-wider uppercase mb-1.5 shadow-2xs">
-        <span class="w-1.5 h-1.5 rounded-full bg-blue-600"></span>
+    <!-- Panel Identitas: Logo & teks terpusat rapi di semua ukuran layar -->
+    <div class="lg:col-span-5 bg-[#0f2952] text-white px-6 py-7 sm:px-8 sm:py-8 lg:p-10 flex flex-col justify-between items-center text-center relative overflow-hidden">
+      <!-- Garis aksen tipis institusional (amber BPS) -->
+      <div class="absolute top-0 left-0 right-0 h-1 bg-amber-400"></div>
+
+      <!-- Pola titik mikro sangat halus -->
+      <div class="absolute inset-0 opacity-[0.07] pointer-events-none"
+        style="background-image: radial-gradient(#ffffff 1px, transparent 1px); background-size: 22px 22px;"></div>
+
+      <!-- Label Instansi -->
+      <div class="login-fade-1 relative z-10 inline-flex items-center justify-center gap-2 text-[10px] sm:text-[11px] font-semibold tracking-wider text-blue-100 uppercase">
         <span>BPS Provinsi Kalimantan Barat</span>
       </div>
-      <h1 class="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">SIMPEL-KU</h1>
-      <p class="text-xs sm:text-sm font-medium text-slate-500 mt-1 max-w-sm mx-auto leading-relaxed">
-        Sistem Monitoring Pelayanan, Keamanan, dan Kebersihan Umum
-      </p>
-    </div>
 
-    <!-- Login Card -->
-    <div class="bg-white/95 backdrop-blur-xl rounded-3xl shadow-xl shadow-slate-200/70 border border-slate-200/80 p-6 sm:p-8 transition-all">
-      <div class="mb-5">
-        <h2 class="text-base sm:text-lg font-bold text-slate-900 tracking-tight">Masuk ke Akun</h2>
-        <p class="text-xs text-slate-500 mt-0.5">Gunakan kredensial yang terdaftar pada sistem</p>
+      <!-- Logo & Nama Aplikasi (Center di Mobile, Tablet & Desktop) -->
+      <div class="relative z-10 mt-5 mb-2 lg:my-10 flex flex-col items-center text-center w-full">
+        <div class="login-logo-anim bg-white rounded-2xl px-4 py-3 shadow-sm mb-4 inline-flex items-center justify-center mx-auto">
+          <img src="img/logo_simpelku.png" alt="Logo SIMPEL-KU" class="h-14 sm:h-16 lg:h-[74px] w-auto object-contain">
+        </div>
+        <h1 class="login-fade-2 text-2xl sm:text-[28px] lg:text-[32px] font-extrabold tracking-tight text-white leading-tight">SIMPEL-KU</h1>
+        <p class="login-fade-2 text-xs sm:text-[13px] text-blue-100/90 mt-1.5 leading-relaxed max-w-[270px] mx-auto">
+          Sistem Monitoring Pelayanan, Keamanan, dan Kebersihan Umum
+        </p>
       </div>
 
-      <form id="formLogin" onsubmit="handleLogin(event)" class="space-y-4">
-        <div>
-          <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">Username</label>
-          <div class="relative">
-            <span class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-              <i class="fa-solid fa-user text-xs"></i>
-            </span>
-            <input type="text" id="loginUsername" required placeholder="Contoh: slamet, rania, atau eddy" 
-              class="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200/90 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 focus:bg-white transition-all text-slate-800 font-medium placeholder-slate-400">
-          </div>
+      <!-- Ringkasan Cakupan (Khusus Desktop agar Mobile/Tablet tetap ringkas) -->
+      <div class="login-fade-3 relative z-10 hidden lg:flex flex-col gap-2.5 w-full pt-6 border-t border-white/15 text-xs text-blue-100/85 text-left">
+        <div class="flex items-center gap-2.5">
+          <i class="fa-solid fa-check text-amber-400 text-[10px] w-4 text-center flex-shrink-0"></i>
+          <span>Monitoring Kebersihan, Pelayanan &amp; Keamanan</span>
         </div>
-
-        <div>
-          <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">Password</label>
-          <div class="relative">
-            <span class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-              <i class="fa-solid fa-lock text-xs"></i>
-            </span>
-            <input type="password" id="loginPassword" required placeholder="••••••••" 
-              class="w-full pl-10 pr-10 py-2.5 bg-slate-50 border border-slate-200/90 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 focus:bg-white transition-all text-slate-800 font-medium placeholder-slate-400">
-            <button type="button" onclick="togglePasswordVisibility()" class="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer">
-              <i id="eyeIcon" class="fa-solid fa-eye text-xs"></i>
-            </button>
-          </div>
+        <div class="flex items-center gap-2.5">
+          <i class="fa-solid fa-check text-amber-400 text-[10px] w-4 text-center flex-shrink-0"></i>
+          <span>Rekapitulasi &amp; laporan terintegrasi</span>
         </div>
-
-        <div id="loginErrorMessage" class="hidden text-xs text-rose-600 bg-rose-50 border border-rose-200 p-3 rounded-xl flex items-center space-x-2">
-          <i class="fa-solid fa-triangle-exclamation flex-shrink-0"></i>
-          <span id="loginErrorText">Kredensial tidak valid.</span>
+        <div class="flex items-center gap-2.5">
+          <i class="fa-solid fa-check text-amber-400 text-[10px] w-4 text-center flex-shrink-0"></i>
+          <span>Pengelolaan kegiatan multi-tahun</span>
         </div>
-
-        <button type="submit" id="btnLoginSubmit"
-          class="w-full py-3 px-4 bg-gradient-to-r from-blue-700 via-blue-600 to-indigo-600 hover:from-blue-800 hover:to-indigo-700 text-white font-bold text-xs sm:text-sm rounded-xl shadow-lg shadow-blue-600/25 transition-all duration-200 flex items-center justify-center gap-2 transform active:scale-98 cursor-pointer">
-          <span class="text-white font-bold">Masuk ke Dashboard</span>
-          <i class="fa-solid fa-arrow-right text-xs text-white"></i>
-        </button>
-      </form>
-
-      <div class="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
-        <span class="flex items-center gap-1.5">
-          <i class="fa-solid fa-shield-halved text-emerald-600"></i>
-          <span>Sesi terenkripsi</span>
-        </span>
-        <span class="font-semibold text-slate-400">SIMPEL-KU v3.0</span>
       </div>
     </div>
+
+    <!-- Panel Formulir Login -->
+    <div class="lg:col-span-7 bg-white px-6 py-7 sm:px-9 sm:py-9 lg:px-12 lg:py-12 flex flex-col justify-center">
+      <div class="login-fade-2 w-full max-w-[360px] mx-auto">
+        <div class="mb-6 text-center lg:text-left">
+          <h2 class="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">Masuk ke Akun</h2>
+          <p class="text-xs sm:text-[13px] text-slate-500 mt-1">
+            Silakan masukkan username dan password Anda.
+          </p>
+        </div>
+
+        <form id="formLogin" onsubmit="handleLogin(event)" class="space-y-4">
+          <div>
+            <label for="loginUsername" class="block text-xs font-semibold text-slate-700 mb-1.5">Username</label>
+            <div class="relative">
+              <span class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                <i class="fa-regular fa-user text-[13px]"></i>
+              </span>
+              <input type="text" id="loginUsername" required autocomplete="username" placeholder="Masukkan username"
+                class="w-full h-11 pl-10 pr-4 bg-slate-50/70 border border-slate-300 rounded-xl text-sm text-slate-900 font-medium placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0f2952] focus:ring-2 focus:ring-[#0f2952]/10 transition-colors">
+            </div>
+          </div>
+
+          <div>
+            <label for="loginPassword" class="block text-xs font-semibold text-slate-700 mb-1.5">Password</label>
+            <div class="relative">
+              <span class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                <i class="fa-solid fa-lock text-[13px]"></i>
+              </span>
+              <input type="password" id="loginPassword" required autocomplete="current-password" placeholder="Masukkan password"
+                class="w-full h-11 pl-10 pr-11 bg-slate-50/70 border border-slate-300 rounded-xl text-sm text-slate-900 font-medium placeholder-slate-400 focus:bg-white focus:outline-none focus:border-[#0f2952] focus:ring-2 focus:ring-[#0f2952]/10 transition-colors">
+              <button type="button" onclick="togglePasswordVisibility()" aria-label="Tampilkan atau sembunyikan password"
+                class="absolute inset-y-0 right-0 w-11 flex items-center justify-center text-slate-400 hover:text-slate-700 transition-colors cursor-pointer">
+                <i id="eyeIcon" class="fa-solid fa-eye text-[13px]"></i>
+              </button>
+            </div>
+          </div>
+
+          <div id="loginErrorMessage" class="hidden text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3.5 py-2.5 rounded-xl flex items-start gap-2.5 leading-relaxed">
+            <i class="fa-solid fa-circle-exclamation flex-shrink-0 mt-0.5"></i>
+            <span id="loginErrorText">Kredensial tidak valid.</span>
+          </div>
+
+          <button type="submit" id="btnLoginSubmit"
+            class="w-full h-11 mt-1 px-4 bg-[#0f2952] hover:bg-[#17396e] active:bg-[#0b1f3d] active:scale-[0.99] text-white font-semibold text-sm rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer group">
+            <span class="text-white">Masuk ke Dashboard</span>
+            <i class="fa-solid fa-arrow-right text-xs text-white transition-transform group-hover:translate-x-0.5"></i>
+          </button>
+        </form>
+
+        <div class="mt-7 pt-4 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
+          <span class="flex items-center gap-1.5">
+            <i class="fa-solid fa-shield-halved text-emerald-600"></i>
+            <span>Koneksi aman &amp; terverifikasi</span>
+          </span>
+          <span class="font-medium text-slate-500">v3.0</span>
+        </div>
+      </div>
+    </div>
+
   </div>
 </section>

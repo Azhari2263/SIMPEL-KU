@@ -103,6 +103,10 @@ function saveInspeksiMutu(token, payload) {
     const now = new Date();
     const bulan = Number(data.bulan) || (now.getMonth() + 1);
     const tahun = Number(data.tahun) || now.getFullYear();
+    const yearWriteAccess = checkYearAccess(ss, tahun, session, true);
+    if (!yearWriteAccess.allowed) {
+      return { success: false, message: yearWriteAccess.message };
+    }
     const tanggal = cleanStr(data.tanggal) || `${now.getDate()}/${bulan}/${tahun}`;
 
     function clampScore(v) {

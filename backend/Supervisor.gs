@@ -23,14 +23,19 @@ function getSupervisorDashboardData(token, bulan, tahun) {
     const selectedMonth = bulan ? Number(bulan) : (now.getMonth() + 1);
     const selectedYear = tahun ? Number(tahun) : now.getFullYear();
 
+    const ss = getDb();
+    if (!ss) return { success: false, message: "Koneksi spreadsheet gagal." };
+
+    const yearReadAccessDash = checkYearAccess(ss, selectedYear, session, false);
+    if (!yearReadAccessDash.allowed) {
+      return { success: false, message: yearReadAccessDash.message };
+    }
+
     const cacheKey = "cache_spv_dash_" + selectedMonth + "_" + selectedYear;
     const cachedData = getScriptCacheData(cacheKey);
     if (cachedData) {
       return { success: true, data: cachedData };
     }
-
-    const ss = getDb();
-    if (!ss) return { success: false, message: "Koneksi spreadsheet gagal." };
 
     const allUsers = getAllUsersList(ss);
     const nonManagementStaff = allUsers.filter(u => !isManagementUser(u));
@@ -133,7 +138,7 @@ function getSupervisorDashboardData(token, bulan, tahun) {
         }
       } else {
         // Kebersihan & Pelayanan
-        const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username);
+        const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username, selectedYear);
         let parsedSheet = null;
         if (empSheet) {
           parsedSheet = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
@@ -246,6 +251,11 @@ function getIntegratedMonitoringData(token, bulan, tahun, filterUnit, filterPega
     const selectedMonth = bulan ? Number(bulan) : (now.getMonth() + 1);
     const selectedYear = tahun ? Number(tahun) : now.getFullYear();
 
+    const yearReadAccessMon = checkYearAccess(ss, selectedYear, session, false);
+    if (!yearReadAccessMon.allowed) {
+      return { success: false, message: yearReadAccessMon.message };
+    }
+
     const allUsers = getAllUsersList(ss);
     let targetUsers = allUsers.filter(u => !isManagementUser(u));
 
@@ -268,6 +278,7 @@ function getIntegratedMonitoringData(token, bulan, tahun, filterUnit, filterPega
       }
     });
 
+    const holidayMonthMap = (typeof getHariLiburByMonthMap === 'function') ? getHariLiburByMonthMap(ss, selectedYear, selectedMonth) : {};
     targetUsers.forEach(emp => {
       const empUnit = emp.unit || 'Kebersihan';
 
@@ -331,7 +342,7 @@ function getIntegratedMonitoringData(token, bulan, tahun, filterUnit, filterPega
         }
       } else {
         // Unit Kerja lain (Kebersihan, Pelayanan, dll.)
-        const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username);
+        const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username, selectedYear);
         let parsed = null;
         if (empSheet) {
           parsed = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
@@ -344,14 +355,15 @@ function getIntegratedMonitoringData(token, bulan, tahun, filterUnit, filterPega
             parsed.activeDays.forEach(d => {
               const st = it.dailyStatus ? it.dailyStatus[d] : null;
 
-              // Cek apakah hari tersebut adalah akhir pekan (Sabtu / Minggu)
+              // Cek apakah hari tersebut adalah akhir pekan (Sabtu / Minggu) atau Hari Libur Nasional / Cuti Bersama
               const dateObj = new Date(selectedYear, selectedMonth - 1, d);
               const dow = dateObj.getDay(); // 0 = Minggu, 6 = Sabtu
               const isWeekend = (dow === 0 || dow === 6);
+              const isHoliday = Boolean(holidayMonthMap[d]);
 
               // Aturan kemunculan tugas yang harus dikerjakan pada hari tersebut:
               // - Jika status '-' / null / kosong: tugas tidak dijadwalkan pada hari tersebut, jangan munculkan
-              // - Jika akhir pekan (Sabtu/Minggu) dan tidak ditandai selesai (st !== '1'): hari libur operasional, jangan munculkan
+              // - Jika akhir pekan atau libur nasional/cuti bersama dan tidak ditandai selesai: hari libur operasional
               const isDone = (st === '1' || st === 1 || st === true);
               const isScheduled = (st === '1' || st === 1 || st === true || st === '0' || st === 0 || st === false);
 
@@ -359,8 +371,8 @@ function getIntegratedMonitoringData(token, bulan, tahun, filterUnit, filterPega
                 return; // Tidak ada kewajiban tugas pada hari dan tanggal ini
               }
 
-              if (isWeekend && !isDone) {
-                return; // Libur akhir pekan operasional kantor
+              if ((isWeekend || isHoliday) && !isDone) {
+                return; // Libur akhir pekan / libur nasional operasional kantor
               }
 
               allRuanganSet.add(it.ruangan);
@@ -453,7 +465,8 @@ function getIntegratedMonitoringData(token, bulan, tahun, filterUnit, filterPega
         ruanganList: distinctRuangan,
         daftarPegawai: daftarPegawaiFilter,
         daftarRuangan: distinctRuangan,
-        totalItems: aggregatedItems.length
+        totalItems: aggregatedItems.length,
+        holidays: holidayMonthMap
       }
     };
 
@@ -481,14 +494,19 @@ function getIntegratedRekapMonitoring(token, bulan, tahun) {
     const selectedMonth = bulan ? Number(bulan) : (now.getMonth() + 1);
     const selectedYear = tahun ? Number(tahun) : now.getFullYear();
 
+    const ss = getDb();
+    if (!ss) return { success: false, message: "Koneksi spreadsheet gagal." };
+
+    const yearReadAccessRek = checkYearAccess(ss, selectedYear, session, false);
+    if (!yearReadAccessRek.allowed) {
+      return { success: false, message: yearReadAccessRek.message };
+    }
+
     const cacheKey = "cache_rekap_terpadu_" + selectedMonth + "_" + selectedYear;
     const cachedData = getScriptCacheData(cacheKey);
     if (cachedData) {
       return { success: true, data: cachedData };
     }
-
-    const ss = getDb();
-    if (!ss) return { success: false, message: "Koneksi spreadsheet gagal." };
 
     const allUsers = getAllUsersList(ss);
     const nonManagementStaff = allUsers.filter(u => !isManagementUser(u));
@@ -511,6 +529,8 @@ function getIntegratedRekapMonitoring(token, bulan, tahun) {
 
     const daysInSelectedMonth = new Date(selectedYear, selectedMonth, 0).getDate();
     const todayDateNum = (now.getMonth() + 1 === selectedMonth && now.getFullYear() === selectedYear) ? now.getDate() : daysInSelectedMonth;
+
+    const rekapHolidayMap = (typeof getHariLiburByMonthMap === 'function') ? getHariLiburByMonthMap(ss, selectedYear, selectedMonth) : {};
 
     // Process all staff
     nonManagementStaff.forEach(emp => {
@@ -568,7 +588,7 @@ function getIntegratedRekapMonitoring(token, bulan, tahun) {
         }
       } else {
         // Kebersihan & Pelayanan
-        const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username);
+        const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username, selectedYear);
         let parsed = null;
         if (empSheet) {
           parsed = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
@@ -589,11 +609,12 @@ function getIntegratedRekapMonitoring(token, bulan, tahun) {
                 const dateObj = new Date(selectedYear, selectedMonth - 1, d);
                 const dow = dateObj.getDay(); // 0 = Minggu, 6 = Sabtu
                 const isWeekend = (dow === 0 || dow === 6);
+                const isHoliday = Boolean(rekapHolidayMap[d]);
                 const isDone = (st === '1' || st === 1 || st === true);
                 const isScheduled = (st === '1' || st === 1 || st === true || st === '0' || st === 0 || st === false);
 
                 if (!isScheduled || st === '-') return;
-                if (isWeekend && !isDone) return; // Libur akhir pekan operasional
+                if ((isWeekend || isHoliday) && !isDone) return; // Libur akhir pekan / libur nasional operasional
 
                 rekapRuanganMap[rName].total++;
                 globalTotal++;
@@ -707,7 +728,7 @@ function getEmployeeDetailProgress(token, employeeIdentifier, bulan, tahun) {
         unit: 'Kebersihan',
         role: 'Petugas Kebersihan'
       };
-      const testSh = findEmployeeSheet(ss, employeeIdentifier, employeeIdentifier, employeeIdentifier);
+      const testSh = findEmployeeSheet(ss, employeeIdentifier, employeeIdentifier, employeeIdentifier, tahun ? Number(tahun) : undefined);
       if (testSh) {
         targetUser.jenis = getSheetJenis(testSh, targetUser, ss);
         targetUser.unit = determineUnit(targetUser.jenis, targetUser.role, targetUser.unit);
@@ -778,7 +799,7 @@ function getEmployeeDetailProgress(token, employeeIdentifier, bulan, tahun) {
         }
       };
     } else {
-      const empSheet = findEmployeeSheet(ss, targetUser.namaSheet, targetUser.namaPegawai, targetUser.username);
+      const empSheet = findEmployeeSheet(ss, targetUser.namaSheet, targetUser.namaPegawai, targetUser.username, selectedYear);
       if (!empSheet) {
         return {
           success: true,
@@ -989,7 +1010,7 @@ function getExportLaporanData(token, tipe, bulan, tahun, targetUsername, include
             });
           }
         } else {
-          const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username);
+          const empSheet = findEmployeeSheet(ss, emp.namaSheet, emp.namaPegawai, emp.username, selectedYear);
           if (empSheet) {
             const parsed = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
             if (parsed && parsed.items) {
@@ -1121,7 +1142,7 @@ function getExportLaporanData(token, tipe, bulan, tahun, targetUsername, include
         }
       } else {
         // Kebersihan & Pelayanan
-        const empSheet = findEmployeeSheet(ss, targetUser.namaSheet, targetUser.namaPegawai, targetUser.username);
+        const empSheet = findEmployeeSheet(ss, targetUser.namaSheet, targetUser.namaPegawai, targetUser.username, selectedYear);
         if (empSheet) {
           const parsed = readSheetMonitoring(empSheet, selectedMonth, selectedYear);
           if (parsed && parsed.items) {
@@ -1227,6 +1248,11 @@ function supervisorToggleStaffTaskCheck(token, payload) {
       return { success: false, message: "Periode tanggal/bulan/tahun tidak valid." };
     }
 
+    const yearWriteAccess = checkYearAccess(ss, yearNum, session, true);
+    if (!yearWriteAccess.allowed) {
+      return { success: false, message: yearWriteAccess.message };
+    }
+
     const newStatus = (payload.newStatus === true || payload.newStatus === 1 || payload.newStatus === '1' || String(payload.newStatus).toUpperCase() === 'TRUE');
     let rIdx = Number(payload.sheetRowIndex || 0);
     let cIdx = Number(payload.colIndex || 0);
@@ -1238,10 +1264,10 @@ function supervisorToggleStaffTaskCheck(token, payload) {
     let sheetUpdated = false;
     let empSheet = null;
     if (targetSheetName && !isSystemSheetName(targetSheetName)) {
-      empSheet = findSheet(ss, targetSheetName);
+      empSheet = findEmployeeSheet(ss, targetSheetName, targetNamaPegawai, targetUsername, yearNum);
       if (empSheet && isSystemSheetName(empSheet.getName())) empSheet = null;
     }
-    if (!empSheet) empSheet = findEmployeeSheet(ss, targetSheetName, targetNamaPegawai, targetUsername);
+    if (!empSheet) empSheet = findEmployeeSheet(ss, targetSheetName, targetNamaPegawai, targetUsername, yearNum);
 
     if (empSheet) {
       const parsed = readSheetMonitoring(empSheet, monthNum, yearNum);

@@ -350,6 +350,11 @@ function uploadBuktiDukungFoto(token, payload) {
       return { success: false, message: "Tanggal, bulan, atau tahun bukti dukung tidak valid." };
     }
 
+    var yearWriteAccess = checkYearAccess(ss, targetTahun, session, true);
+    if (!yearWriteAccess.allowed) {
+      return { success: false, message: yearWriteAccess.message };
+    }
+
     var isManager = isManagerSession(session);
     var empName = isManager
       ? cleanStr(payload.targetNamaPegawai || payload.namaPegawai || session.namaPegawai || session.username)
@@ -523,7 +528,7 @@ function uploadBuktiDukungFoto(token, payload) {
       releaseScriptLockSafe(lockCtx);
     }
 
-    var empSheetForCache = findEmployeeSheet(ss, isManager ? payload.targetSheetName : session.namaSheet, empName, username);
+    var empSheetForCache = findEmployeeSheet(ss, isManager ? payload.targetSheetName : session.namaSheet, empName, username, targetTahun);
 
     // Invalidate script caches
     clearScriptCacheKeys([
@@ -605,6 +610,11 @@ function updateSupervisorChecklist(token, payload) {
       return { success: false, message: "Tanggal, bulan, atau tahun validasi tidak valid." };
     }
 
+    var yearWriteAccessSup = checkYearAccess(ss, targetTahun, session, true);
+    if (!yearWriteAccessSup.allowed) {
+      return { success: false, message: yearWriteAccessSup.message };
+    }
+
     var empName = cleanStr(payload.namaPegawai || payload.pegawai || '');
     var username = cleanStr(payload.username || '');
     var ruangan = cleanStr(payload.ruangan || 'Area Umum');
@@ -626,7 +636,7 @@ function updateSupervisorChecklist(token, payload) {
     var namaBulanStr = monthNames[targetBulan] || ('Bulan_' + targetBulan);
 
     var willCheckStaff = (newStatus && (payload.alsoCheckStaff === true || payload.statusPetugas === true));
-    var empSheet = findEmployeeSheet(ss, payload.targetSheetName, empName, username);
+    var empSheet = findEmployeeSheet(ss, payload.targetSheetName, empName, username, targetTahun);
 
     var lockCtx = acquireScriptLockSafe(15000);
     if (!lockCtx.acquired) {

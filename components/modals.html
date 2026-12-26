@@ -129,8 +129,8 @@
   <!-- MODAL: EXPORT & CETAK LAPORAN OPERASIONAL                     -->
   <!-- ============================================================== -->
   <div id="modalExportLaporan" class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm hidden overflow-y-auto">
-    <div class="bg-white rounded-3xl max-w-4xl w-full shadow-2xl border border-slate-100 overflow-hidden flex flex-col my-auto max-h-[92vh] animate-in fade-in zoom-in-95 duration-200">
-      <div class="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-emerald-600 to-teal-700 text-white">
+    <div class="bg-white rounded-2xl max-w-4xl w-full shadow-xl border border-slate-200 overflow-hidden flex flex-col my-auto max-h-[92vh]">
+      <div class="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-emerald-700 text-white">
         <div class="flex items-center gap-2.5">
           <div class="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center text-white text-base">
             <i class="fa-solid fa-file-export"></i>
@@ -199,9 +199,7 @@
             <div>
               <label class="block font-bold text-slate-700 mb-1">Tahun</label>
               <select id="exportYearSelect" onchange="triggerLiveExportPreview()" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-800 focus:ring-2 focus:ring-emerald-500 font-medium text-xs">
-                <option value="2025">2025</option>
                 <option value="2026">2026</option>
-                <option value="2027">2027</option>
               </select>
             </div>
           </div>
@@ -298,7 +296,7 @@
   <!-- MODAL: UPLOAD BUKTI DUKUNG FOTO (KAMERA & KOMPRESI < 1 MB)     -->
   <!-- ============================================================== -->
   <div id="modalUploadBukti" class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm hidden overflow-y-auto">
-    <div class="bg-white rounded-3xl max-w-lg w-full shadow-2xl border border-slate-100 overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-200">
+    <div class="bg-white rounded-2xl max-w-lg w-full shadow-xl border border-slate-200 overflow-hidden my-auto">
       <!-- Modal Header -->
       <div class="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
         <div class="flex items-center gap-3">
@@ -732,15 +730,40 @@
     </div>
   </div>
 
-  <div id="toastNotification" class="fixed top-5 right-5 z-50 transform translate-x-full transition-transform duration-300 ease-out max-w-sm w-full">
-    <div class="flex items-center p-4 rounded-2xl shadow-xl border border-slate-200 bg-white text-slate-800 space-x-3">
-      <div id="toastIcon" class="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-white bg-blue-600">
+  <div id="toastNotification" class="fixed top-4 left-4 right-4 sm:left-auto sm:right-5 z-[70] transform translate-x-[120%] opacity-0 pointer-events-none transition-all duration-200 ease-out sm:max-w-sm sm:w-full">
+    <div id="toastCard" class="flex items-start p-3.5 rounded-xl shadow-lg border border-slate-200 border-l-4 border-l-blue-600 bg-white text-slate-800 gap-3">
+      <div id="toastIcon" class="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 text-blue-700 bg-blue-50 text-sm">
         <i class="fa-solid fa-info"></i>
       </div>
-      <div class="flex-1 text-sm font-medium" id="toastMessage">Pesan notifikasi</div>
-      <button onclick="closeToast()" class="text-slate-400 hover:text-slate-600">
-        <i class="fa-solid fa-xmark"></i>
+      <div class="flex-1 min-w-0 pt-0.5">
+        <p class="text-xs font-medium text-slate-800 leading-relaxed break-words" id="toastMessage">Pesan notifikasi</p>
+      </div>
+      <button type="button" onclick="closeToast()" aria-label="Tutup notifikasi" class="text-slate-400 hover:text-slate-700 p-1 -m-1 rounded-lg hover:bg-slate-100 transition cursor-pointer flex-shrink-0">
+        <i class="fa-solid fa-xmark text-xs"></i>
       </button>
+    </div>
+  </div>
+
+  <!-- Custom Clean Confirmation Pop-Up (pengganti native browser confirm/alert) -->
+  <div id="modalAppConfirm" class="fixed inset-0 z-[65] hidden flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="appConfirmTitle">
+    <div class="fixed inset-0 bg-slate-900/50 backdrop-blur-xs" onclick="resolveConfirmDialog(false)"></div>
+    <div class="relative z-10 w-full max-w-sm bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+      <div class="p-5 space-y-3">
+        <div class="flex items-start gap-3">
+          <div id="appConfirmIconWrap" class="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center flex-shrink-0 text-base">
+            <i id="appConfirmIcon" class="fa-solid fa-triangle-exclamation"></i>
+          </div>
+          <div class="flex-1 min-w-0">
+            <h4 id="appConfirmTitle" class="text-sm font-bold text-slate-900 leading-snug">Konfirmasi Tindakan</h4>
+            <p id="appConfirmMessage" class="text-xs text-slate-600 mt-1 leading-relaxed"></p>
+          </div>
+        </div>
+        <div id="appConfirmNote" class="hidden text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 leading-relaxed"></div>
+      </div>
+      <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
+        <button type="button" id="appConfirmCancelBtn" onclick="resolveConfirmDialog(false)" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition cursor-pointer">Batal</button>
+        <button type="button" id="appConfirmOkBtn" onclick="resolveConfirmDialog(true)" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition cursor-pointer">Ya, Lanjutkan</button>
+      </div>
     </div>
   </div>
 

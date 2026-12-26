@@ -272,6 +272,17 @@ function login(username, password) {
     const sessDuration = (typeof SESSION_DURATION_SEC !== 'undefined' && SESSION_DURATION_SEC) ? SESSION_DURATION_SEC : 21600;
     cache.put(token, JSON.stringify(sessionPayload), sessDuration);
 
+    // Sertakan daftar tahun tersedia langsung pada respons login agar frontend menghemat 1 round-trip
+    let availableYearsData = null;
+    try {
+      if (typeof getAvailableYears === 'function') {
+        const yrRes = getAvailableYears(token);
+        if (yrRes && yrRes.success && yrRes.data) {
+          availableYearsData = yrRes.data;
+        }
+      }
+    } catch (eYrLogin) { /* abaikan fallback client */ }
+
     return {
       success: true,
       token: token,
@@ -282,7 +293,8 @@ function login(username, password) {
         role: detectedRole,
         unit: detectedUnit,
         nip: matchedUser.nip || ''
-      }
+      },
+      availableYearsData: availableYearsData
     };
 
   } catch (err) {
